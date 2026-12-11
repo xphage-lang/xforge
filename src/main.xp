@@ -286,9 +286,20 @@ pulse shim_bat_text() -> str {
     t = t + ":current\r\n"
     t = t + "if exist \"%XFORGE_HOME%\\current\" for /f \"usebackq delims=\" %%V in (\"%XFORGE_HOME%\\current\") do set \"VER=%%V\"\r\n"
     t = t + ":havever\r\n"
-    t = t + "if not defined VER (echo xphage (xforge shim): no active toolchain -- run: xforge use ^<version^> 1>&2 & exit /b 1)\r\n"
+    // No parenthesised blocks and no parentheses in echo text:
+    // cmd parses the whole compound line up front, and a ')'
+    // inside the message closes the block early, leaving the
+    // rest (starting with ':') as a stray command --
+    // ": was unexpected at this time."
+    t = t + "if defined VER goto checktc\r\n"
+    t = t + "echo xphage shim: no active toolchain -- run: xforge use VERSION 1>&2\r\n"
+    t = t + "exit /b 1\r\n"
+    t = t + ":checktc\r\n"
     t = t + "set \"TC=%XFORGE_HOME%\\toolchains\\%VER%\"\r\n"
-    t = t + "if not exist \"%TC%\\bin\\xphage.exe\" (echo xphage (xforge shim): toolchain '%VER%' is not installed under %XFORGE_HOME%\\toolchains 1>&2 & exit /b 1)\r\n"
+    t = t + "if exist \"%TC%\\bin\\xphage.exe\" goto run\r\n"
+    t = t + "echo xphage shim: toolchain '%VER%' is not installed under %XFORGE_HOME%\\toolchains 1>&2\r\n"
+    t = t + "exit /b 1\r\n"
+    t = t + ":run\r\n"
     t = t + "set \"XPHAGE_HOME=%TC%\\src\"\r\n"
     t = t + "\"%TC%\\bin\\xphage.exe\" %*\r\n"
     t = t + "exit /b %ERRORLEVEL%\r\n"
