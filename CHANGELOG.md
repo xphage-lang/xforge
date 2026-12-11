@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-11
+
 The first release of xforge, the toolchain installer and
 version manager for the
 [XPhage](https://github.com/xphage-lang/XPhage) programming
