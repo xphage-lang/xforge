@@ -1,11 +1,22 @@
 # Release workflow for xforge -- the XPhage toolchain manager.
 #
-# On a v* tag: build the xforge binary per platform with a seed
-# compiler checked out from xphage-lang/XPhage (transpiler
-# backend; same rationale as ci.yml), package
+# Same changelog-first flow as the XPhage compiler repo
+# (see RELEASING.md): on a v* tag (or manual dispatch naming
+# an existing tag, the retry/repair path), a preflight job
+# fails in seconds if the tag does not match VERSION / the
+# version in src/main.xp, or if CHANGELOG.md's [Unreleased]
+# section is empty. The release body is that [Unreleased]
+# section, extracted by scripts/cut-release.sh. After the
+# Release is published, a final job bumps CHANGELOG.md and
+# commits the emptied [Unreleased] back to the default branch.
+#
+# Build: xforge binary per platform with a seed compiler
+# checked out from xphage-lang/XPhage (transpiler backend;
+# same rationale as ci.yml), packaged as
 # xforge-<version>-<triple>.tar.gz with binary + README +
-# CHANGELOG, and attach the archives + SHA256SUMS to the
-# GitHub release.
+# CHANGELOG + LICENSE + BUILD-INFO, attached with SHA256SUMS
+# to the GitHub release. Any platform failure means no
+# publish -- a partial release is impossible by design.
 #
 # Platforms: Linux x86_64, macOS arm64, macOS x86_64 (native
 # Intel runner). Windows is deliberately NOT built yet: xforge
@@ -19,12 +30,67 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (e.g. v0.1.0)"
+        required: true
 
 permissions:
   contents: write
 
 jobs:
+  # Fails the whole run early (before any platform build) if
+  # CHANGELOG.md's [Unreleased] section is empty, or if the
+  # tag does not match VERSION / src/main.xp. The extracted
+  # notes are passed to the release job as an artifact, so
+  # the published body is exactly what preflight validated,
+  # from the tagged tree.
+  preflight:
+    name: Preflight (changelog + version)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          V="${TAG#v}"
+          FILE_V=$(cat VERSION)
+          if [ "$V" != "$FILE_V" ]; then
+            echo "::error::tag $TAG (version $V) does not match VERSION file ($FILE_V)"
+            exit 1
+          fi
+          if ! grep -q "xforge $V" src/main.xp; then
+            echo "::error::tag $TAG does not match version reported in src/main.xp"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG (version $V)"
+      - name: Generate release notes from CHANGELOG.md
+        run: |
+          bash scripts/cut-release.sh notes '${{ steps.tag.outputs.tag }}' > CHANGELOG_NOTES.md
+          echo "--- release notes ---"
+          cat CHANGELOG_NOTES.md
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: CHANGELOG_NOTES.md
+          if-no-files-found: error
+
   build:
+    needs: preflight
     name: Build ${{ matrix.triple }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -39,9 +105,11 @@ jobs:
           - os: macos-15-intel
             triple: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Check out the XPhage compiler
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: xphage-lang/XPhage
           path: xphage
@@ -53,13 +121,7 @@ jobs:
         env:
           XPHAGE_HOME: ${{ github.workspace }}/xphage
         run: |
-          version="${{ github.ref_name }}"
-          version="${version#v}"
-          # The tag must match the version the binary reports.
-          grep -q "xforge $version" src/main.xp || {
-            echo "tag v$version does not match version in src/main.xp" >&2
-            exit 1
-          }
+          version="${{ needs.preflight.outputs.version }}"
           chmod +x ./xforge
           sh ./xforge version
           stage="xforge-$version-${{ matrix.triple }}"
@@ -76,30 +138,103 @@ jobs:
           tar -czf "$stage.tar.gz" "$stage"
       - uses: actions/upload-artifact@v4
         with:
-          name: xforge-${{ matrix.triple }}
+          name: xforge-${{ needs.preflight.outputs.version }}-${{ matrix.triple }}
           path: "*.tar.gz"
+          if-no-files-found: error
 
   release:
-    name: Publish release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    name: GitHub Release
+    needs: [preflight, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download all assets
+        uses: actions/download-artifact@v4
         with:
+          path: assets
           merge-multiple: true
-      - name: Checksums and release upload
+          pattern: xforge-*
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Checksums + release notes
+        run: |
+          cd assets
+          ls -lh
+          sha256sum xforge-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          V="${{ needs.preflight.outputs.version }}"
+          {
+            echo "## xforge v$V"
+            echo ""
+            echo "The XPhage toolchain installer and version manager, written in XPhage itself."
+            echo "Verify downloads against \`SHA256SUMS\`."
+            echo ""
+            echo "### Install"
+            echo ""
+            echo "Download the archive for your platform below, extract it anywhere,"
+            echo "and put the \`xforge\` binary on your PATH. xforge invokes an external"
+            echo "\`xphage\` compiler at runtime -- see the README inside the archive."
+            echo ""
+            echo "### Assets"
+            echo ""
+            for f in xforge-*.tar.gz; do
+              [ -e "$f" ] || continue
+              echo "- \`$f\`"
+            done
+            echo ""
+            echo "---"
+            echo ""
+            # The changelog body, exactly as preflight extracted
+            # it from CHANGELOG.md's [Unreleased] section.
+            cat ../CHANGELOG_NOTES.md
+          } > ../RELEASE_NOTES.md
+          cat ../RELEASE_NOTES.md
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum *.tar.gz > SHA256SUMS
-          cat SHA256SUMS
-          gh release create "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}" \
-            --title "xforge ${{ github.ref_name }}" \
-            --notes "See CHANGELOG.md." \
-            *.tar.gz SHA256SUMS || \
-          gh release upload "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}" --clobber \
-            *.tar.gz SHA256SUMS
+          TAG="${{ needs.preflight.outputs.tag }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Retry/repair path (workflow_dispatch on an existing
+            # tag): refresh assets and notes in place instead of
+            # failing on "release already exists".
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --clobber assets/xforge-*.tar.gz assets/SHA256SUMS
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "xforge $TAG" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "xforge $TAG" \
+              --notes-file RELEASE_NOTES.md \
+              assets/xforge-*.tar.gz assets/SHA256SUMS
+          fi
+
+  # Moves CHANGELOG.md's [Unreleased] content under this
+  # release's version heading and leaves [Unreleased] empty
+  # again, then commits that back to the default branch.
+  # Runs after the release is published so a failure here
+  # never blocks the release itself.
+  update-changelog:
+    name: Update CHANGELOG.md
+    needs: [preflight, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Update CHANGELOG.md for this release
+        run: |
+          TAG="${{ needs.preflight.outputs.tag }}"
+          bash scripts/cut-release.sh bump "$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "docs: move CHANGELOG.md [Unreleased] into $TAG"
+          # HEAD is detached at the tag; push explicitly to the
+          # default branch. If it has moved past the tag, this
+          # fails loudly (non-fast-forward) rather than guessing.
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
