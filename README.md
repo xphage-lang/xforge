@@ -1,3 +1,5 @@
+![xforge — the XPhage Toolchain Manager](assets/xforge-banner-readme.png)
+
 # xforge — the XPhage Toolchain Manager
 
 [![CI](https://github.com/xphage-lang/xforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xphage-lang/xforge/actions/workflows/ci.yml)

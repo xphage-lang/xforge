@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="xforge logo">
+  <defs>
+    <linearGradient id="xforge-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+      <stop offset="0" stop-color="#6C63FF"/>
+      <stop offset="0.55" stop-color="#E040FB"/>
+      <stop offset="1" stop-color="#00E5FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M256.0 56.0 L432.0 160.0 L256.0 264.0 L80.0 160.0 Z M256.0 112.0 L304.0 160.0 L256.0 208.0 L208.0 160.0 Z" fill="url(#xforge-grad)" fill-rule="evenodd"/>
+  <path d="M80.0 232.0 L256.0 336.0 L432.0 232.0 L432.0 296.0 L256.0 400.0 L80.0 296.0 Z" fill="url(#xforge-grad)"/>
+  <path d="M128.0 352.0 L256.0 428.0 L384.0 352.0 L384.0 400.0 L256.0 476.0 L128.0 400.0 Z" fill="url(#xforge-grad)"/>
+</svg>
