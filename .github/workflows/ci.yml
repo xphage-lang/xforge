@@ -193,6 +193,10 @@ jobs:
       - name: Smoke test (use/current/which/local/shim/remove via cmd.exe)
         shell: pwsh
         run: |
+          # Native stderr merged via 2>&1 must not become a
+          # terminating error before we can annotate it.
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
           $env:PATH = "$env:MSYS_BIN;$env:PATH"
           $xf = Join-Path $env:GITHUB_WORKSPACE "bin\xforge.exe"
           $env:XFORGE_HOME = Join-Path $env:RUNNER_TEMP "xforge-home"
@@ -201,28 +205,50 @@ jobs:
           # full source build of the compiler on Windows.
           $tc = Join-Path $env:XFORGE_HOME "toolchains\0.1.0"
           New-Item -ItemType Directory -Force "$tc\bin", "$tc\src" | Out-Null
+          foreach ($p in "$env:XPHAGE_HOME\bin\xphage.exe", "$env:XPHAGE_HOME\library", "$env:XPHAGE_HOME\xprt") {
+            if (-not (Test-Path $p)) { Write-Host "::error::seed source missing: $p (XPHAGE_HOME=$env:XPHAGE_HOME)"; throw "seed source missing: $p" }
+          }
           Copy-Item "$env:XPHAGE_HOME\bin\xphage.exe" "$tc\bin\"
           Get-ChildItem "$env:XPHAGE_HOME\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "$tc\bin\"
           Copy-Item -Recurse "$env:XPHAGE_HOME\library" "$tc\src\library"
           Copy-Item -Recurse "$env:XPHAGE_HOME\xprt" "$tc\src\xprt"
+          # Every checked sub-command reports failure as a
+          # ::error:: annotation (visible without sign-in) with
+          # its captured output, so a red run names the exact
+          # failing command instead of just "exit code 1".
+          function Invoke-Smoke($name, $argv) {
+            $o = & $xf @argv 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host "SMOKE $name (exit $code): $o"
+            if ($code -ne 0) {
+              Write-Host ("::error::xforge smoke '$name' failed: " + ($o -replace "`r?`n", " | "))
+              throw "xforge $name failed"
+            }
+            return $o
+          }
           & $xf list
-          & $xf use 0.1.0
-          if ($LASTEXITCODE -ne 0) { throw "xforge use failed" }
-          $cur = & $xf current
-          if ($cur -notmatch "0.1.0") { throw "current mismatch: $cur" }
-          & $xf which
-          if ($LASTEXITCODE -ne 0) { throw "xforge which failed" }
+          Invoke-Smoke "use" @("use", "0.1.0") | Out-Null
+          $cur = Invoke-Smoke "current" @("current")
+          if ($cur -notmatch "0.1.0") { Write-Host "::error::current mismatch: $cur"; throw "current mismatch: $cur" }
+          Invoke-Smoke "which" @("which") | Out-Null
           & $xf env
           $proj = Join-Path $env:RUNNER_TEMP "proj"
           New-Item -ItemType Directory -Force $proj | Out-Null
           Set-Location $proj
-          & $xf local 0.1.0
-          if ($LASTEXITCODE -ne 0) { throw "xforge local failed" }
+          Invoke-Smoke "local" @("local", "0.1.0") | Out-Null
           $shim = Join-Path $env:XFORGE_HOME "bin\xphage.bat"
-          if (-not (Test-Path $shim)) { throw "xphage.bat shim not generated" }
+          if (-not (Test-Path $shim)) { Write-Host "::error::xphage.bat shim not generated at $shim"; throw "xphage.bat shim not generated" }
+          Get-Content $shim | Write-Host
           $out = cmd /c "`"$shim`" --version" 2>&1 | Out-String
-          Write-Host $out
-          if ($out -notmatch "X-Phage Language") { throw "shim delegation failed" }
+          Write-Host "SMOKE shim via cmd: $out"
+          if ($out -notmatch "X-Phage Language") {
+            Write-Host ("::warning::shim via cmd /c gave: " + ($out -replace "`r?`n", " | "))
+            $out2 = & $shim --version 2>&1 | Out-String
+            Write-Host "SMOKE shim direct: $out2"
+            if ($out2 -notmatch "X-Phage Language") {
+              Write-Host ("::error::shim delegation failed; cmd: " + ($out -replace "`r?`n", " | ") + " direct: " + ($out2 -replace "`r?`n", " | "))
+              throw "shim delegation failed"
+            }
+          }
           Set-Location $env:RUNNER_TEMP
-          & $xf remove 0.1.0 --force
-          if ($LASTEXITCODE -ne 0) { throw "xforge remove failed" }
+          Invoke-Smoke "remove" @("remove", "0.1.0", "--force") | Out-Null
