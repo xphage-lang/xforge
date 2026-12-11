@@ -1,0 +1,823 @@
+// ============================================================
+// xforge -- the XPhage toolchain installer and version manager
+// (v0.1.0). Written in XPhage itself, following the XPM/Spore
+// pattern (see "Bootstrap note" in the README for how this
+// squares with specification section 19.5).
+//
+// Design follows the XPhage ecosystem specification, section
+// 19: xforge is the layer beneath xpm and xphage -- it
+// installs, switches between, and removes versions of the
+// XPhage compiler itself (rustup-style). Commands per spec
+// 19.3: install, default, list, uninstall, local, which,
+// doctor. (`use` is accepted as an alias for `default`, and
+// `remove` for `uninstall`.)
+//
+// Substitutions forced by what exists today (see README):
+//   * No GitHub Releases artifacts exist yet, so install
+//     BUILDS FROM SOURCE: a local tree path, a file:// path,
+//     a .zip of a tree, or a git remote (default
+//     https://github.com/xphage-lang/XPhage, checked out at
+//     the requested tag/branch). Prebuilt downloads, checksums
+//     and signatures (spec 19.8/19.9) are future work.
+//   * The compiler tree is pre-v0.1.0: it has no VERSION file,
+//     is not itself a git checkout, and its --version banner
+//     still prints a stale pre-release string (a known
+//     compiler-tree issue). xforge therefore treats the
+//     install-time version label as authoritative and records
+//     the source's git commit when the source is a checkout.
+//     It never parses the banner for a version.
+//   * The global default is a plain pointer FILE
+//     ($XFORGE_HOME/current) rather than a symlink: portable,
+//     inspectable, and trivially read by the generated shim.
+// ============================================================
+
+~link "io"
+~link "os"
+~link "string"
+~link "collections"
+
+pulse default_remote() -> str {
+    return "https://github.com/xphage-lang/XPhage"
+}
+
+// ---------- layout -------------------------------------------
+
+// xforge root: $XFORGE_HOME, else ~/.xphage
+pulse forge_home() -> str {
+    atom from_env = env_or("XFORGE_HOME", "")
+    if from_env != "" { return abspath(from_env) }
+    shadow home = ""
+    probe os_home_dir() {
+        diverge Option.Some(h) -> { home = h }
+        diverge Option.None -> { }
+    }
+    if home == "" { die("cannot determine home directory; set XFORGE_HOME") }
+    return path_join(home, ".xphage")
+}
+
+pulse toolchains_dir() -> str {
+    return path_join(forge_home(), "toolchains")
+}
+
+pulse shim_dir() -> str {
+    return path_join(forge_home(), "bin")
+}
+
+pulse tc_dir(v: str) -> str {
+    return path_join(toolchains_dir(), v)
+}
+
+pulse tc_src(v: str) -> str {
+    return path_join(tc_dir(v), "src")
+}
+
+pulse tc_bin(v: str) -> str {
+    return path_join(path_join(tc_dir(v), "bin"), "xphage")
+}
+
+pulse tc_meta_path(v: str) -> str {
+    return path_join(tc_dir(v), "toolchain.toml")
+}
+
+pulse current_path() -> str {
+    return path_join(forge_home(), "current")
+}
+
+// ---------- versions -----------------------------------------
+
+pulse valid_version(v: str) -> bool {
+    if v == "" { return false }
+    if str_starts_with(v, "-") { return false }
+    if str_starts_with(v, ".") { return false }
+    if str_contains(v, "/") { return false }
+    if str_contains(v, "\\") { return false }
+    if str_contains(v, " ") { return false }
+    if str_contains(v, "..") { return false }
+    return true
+}
+
+pulse must_valid_version(v: str) -> void {
+    if !valid_version(v) {
+        die(f"invalid version label '{v}' (use letters, digits, '.', '-', '+', '_'; no slashes or '..')")
+    }
+}
+
+pulse is_installed(v: str) -> bool {
+    return io_is_dir(tc_dir(v)) && io_is_file(tc_bin(v))
+}
+
+pulse installed_versions() -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom td = toolchains_dir()
+    if !io_is_dir(td) { return out }
+    probe io_list_dir(td) {
+        diverge Result.Ok(names) -> {
+            shadow i = 0
+            while i < names.len() {
+                atom n = names.get(i)
+                if !str_starts_with(n, ".") && is_installed(n) {
+                    out.push(n)
+                }
+                i += 1
+            }
+        }
+        diverge Result.Err(e) -> { }
+    }
+    return sort_strs(out)
+}
+
+pulse must_installed(v: str) -> void {
+    if !is_installed(v) {
+        atom vs = installed_versions()
+        if vs.len() == 0 {
+            die(f"toolchain '{v}' is not installed (no toolchains installed yet; see: xforge install)")
+        }
+        die(f"toolchain '{v}' is not installed (installed: {str_join(vs, \", \")})")
+    }
+}
+
+// ---------- metadata -----------------------------------------
+
+forge TcMeta {
+    version: str
+    source: str
+    commit: str
+    build: str
+    backends: str
+    llvm_root: str
+    installed: str
+}
+
+pulse read_meta(v: str) -> TcMeta {
+    atom c = read_file_or(tc_meta_path(v), "")
+    return spawn TcMeta {
+        version: meta_get(c, "version"),
+        source: meta_get(c, "source"),
+        commit: meta_get(c, "commit"),
+        build: meta_get(c, "build"),
+        backends: meta_get(c, "backends"),
+        llvm_root: meta_get(c, "llvm_root"),
+        installed: meta_get(c, "installed")
+    }
+}
+
+pulse render_meta(m: ref TcMeta) -> str {
+    shadow t = "# Installed by xforge. The version label is the one given\n"
+    t = t + "# at install time (see README: the pre-v0.1.0 compiler tree\n"
+    t = t + "# has no VERSION file and a stale --version banner).\n"
+    t = t + "version = \"" + meta_escape(m.version) + "\"\n"
+    t = t + "source = \"" + meta_escape(m.source) + "\"\n"
+    t = t + "commit = \"" + meta_escape(m.commit) + "\"\n"
+    t = t + "build = \"" + meta_escape(m.build) + "\"\n"
+    t = t + "backends = \"" + meta_escape(m.backends) + "\"\n"
+    t = t + "llvm_root = \"" + meta_escape(m.llvm_root) + "\"\n"
+    t = t + "binary = \"bin/xphage\"\n"
+    t = t + "tree = \"src\"\n"
+    t = t + "installed = \"" + meta_escape(m.installed) + "\"\n"
+    return t
+}
+
+// ---------- current / pinning --------------------------------
+
+pulse current_version() -> str {
+    return str_trim(read_file_or(current_path(), ""))
+}
+
+forge PinRes {
+    version: str
+    dir: str
+}
+
+// Walk up from the working directory looking for a
+// .xphage-version pin file (spec 19.4).
+pulse pinned() -> PinRes {
+    shadow d = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { d = c }
+        diverge Result.Err(e) -> { }
+    }
+    while d != "" {
+        atom f = path_join(d, ".xphage-version")
+        if io_is_file(f) {
+            atom v = str_trim(read_file_or(f, ""))
+            if v != "" { return spawn PinRes { version: v, dir: d } }
+        }
+        atom parent = path_dirname(d)
+        if parent == d || parent == "" { return spawn PinRes { version: "", dir: "" } }
+        d = parent
+    }
+    return spawn PinRes { version: "", dir: "" }
+}
+
+// The version a shim invocation from here would resolve to:
+// a project pin wins over the global default (spec 19.4).
+pulse effective_version() -> str {
+    atom p = pinned()
+    if p.version != "" { return p.version }
+    return current_version()
+}
+
+pulse set_current(v: str) -> void {
+    ensure_dir(forge_home())
+    write_file(current_path(), v + "\n")
+    write_shims()
+}
+
+// ---------- shims --------------------------------------------
+//
+// $XFORGE_HOME/bin/xphage -- a tiny generated shell script (the
+// xforge tool itself is XPhage; generating a shell shim is the
+// rustup pattern: a stable entry point that delegates). It
+// resolves, in order: a .xphage-version pin walking up from
+// the caller's directory (spec 19.4), then the global default
+// in $XFORGE_HOME/current. It also exports XPHAGE_HOME for the
+// delegated compiler, pointing at the toolchain's source tree
+// (the compiler resolves library/ and xprt/ from there).
+
+pulse shim_text() -> str {
+    shadow t = "#!/bin/sh\n"
+    t = t + "# Generated by xforge -- delegates to the active XPhage toolchain.\n"
+    t = t + "# Regenerate with: xforge use <version>   (or any install)\n"
+    t = t + "XFORGE_HOME=${XFORGE_HOME:-\"" + forge_home() + "\"}\n"
+    t = t + "ver=\"\"\n"
+    t = t + "d=$PWD\n"
+    t = t + "while :; do\n"
+    t = t + "    if [ -f \"$d/.xphage-version\" ]; then\n"
+    t = t + "        ver=$(tr -d ' \\t\\r\\n' < \"$d/.xphage-version\")\n"
+    t = t + "        [ -n \"$ver\" ] && break\n"
+    t = t + "    fi\n"
+    t = t + "    [ \"$d\" = \"/\" ] && break\n"
+    t = t + "    d=$(dirname \"$d\")\n"
+    t = t + "done\n"
+    t = t + "if [ -z \"$ver\" ] && [ -f \"$XFORGE_HOME/current\" ]; then\n"
+    t = t + "    ver=$(tr -d ' \\t\\r\\n' < \"$XFORGE_HOME/current\")\n"
+    t = t + "fi\n"
+    t = t + "if [ -z \"$ver\" ]; then\n"
+    t = t + "    echo \"xphage (xforge shim): no active toolchain -- run: xforge use <version>\" >&2\n"
+    t = t + "    exit 1\n"
+    t = t + "fi\n"
+    t = t + "TC=\"$XFORGE_HOME/toolchains/$ver\"\n"
+    t = t + "if [ ! -x \"$TC/bin/xphage\" ]; then\n"
+    t = t + "    echo \"xphage (xforge shim): toolchain '$ver' is not installed under $XFORGE_HOME/toolchains\" >&2\n"
+    t = t + "    exit 1\n"
+    t = t + "fi\n"
+    t = t + "XPHAGE_HOME=\"$TC/src\"\n"
+    t = t + "export XPHAGE_HOME\n"
+    t = t + "exec \"$TC/bin/xphage\" \"$@\"\n"
+    return t
+}
+
+pulse write_shims() -> void {
+    atom dir = shim_dir()
+    ensure_dir(dir)
+    atom shim = path_join(dir, "xphage")
+    write_file(shim, shim_text())
+    sh_run("chmod +x " + sh_quote(shim))
+}
+
+// ---------- install ------------------------------------------
+
+// Detect an LLVM 18 dev tree root (the directory containing
+// include/llvm-18, as the compiler Makefile expects).
+pulse detect_llvm_root() -> str {
+    atom cands: Vec<str> = spawn Vec<str> { }
+    atom a = env_or("XFORGE_LLVM_ROOT", "")
+    if a != "" { cands.push(a) }
+    atom b = env_or("LLVM_ROOT", "")
+    if b != "" { cands.push(b) }
+    shadow home = ""
+    probe os_home_dir() {
+        diverge Option.Some(h) -> { home = h }
+        diverge Option.None -> { }
+    }
+    if home != "" { cands.push(path_join(home, "llvm18/usr")) }
+    cands.push("/usr")
+    shadow i = 0
+    while i < cands.len() {
+        atom c = cands.get(i)
+        if io_is_dir(path_join(c, "include/llvm-18")) { return c }
+        i += 1
+    }
+    return ""
+}
+
+pulse looks_like_git_source(s: str) -> bool {
+    if str_starts_with(s, "git@") { return true }
+    if str_contains(s, "://") { return true }
+    return false
+}
+
+// Fetch the source into <staging>/src. Returns the source's
+// git commit ("" when the source has none).
+pulse fetch_source(staging: str, source: str, version: str) -> str {
+    atom dst = path_join(staging, "src")
+    ensure_dir(dst)
+    if str_ends_with(source, ".zip") {
+        shadow zip = source
+        if str_starts_with(zip, "file://") { zip = str_slice_from(zip, 7) }
+        zip = abspath(zip)
+        if !io_is_file(zip) { die(f"install source not found: {zip}") }
+        atom unz = path_join(staging, "unzip")
+        ensure_dir(unz)
+        if sh_run("unzip -q " + sh_quote(zip) + " -d " + sh_quote(unz)) != 0 {
+            die(f"failed to unzip {zip}")
+        }
+        // The tree may be at the zip root or in a single
+        // top-level directory inside it.
+        shadow root = unz
+        if !io_is_file(path_join(unz, "Makefile")) {
+            probe io_list_dir(unz) {
+                diverge Result.Ok(names) -> {
+                    shadow only = ""
+                    shadow count = 0
+                    shadow j = 0
+                    while j < names.len() {
+                        atom n = names.get(j)
+                        if n != "__MACOSX" { only = n; count += 1 }
+                        j += 1
+                    }
+                    if count == 1 {
+                        atom cand = path_join(unz, only)
+                        if io_is_dir(cand) && io_is_file(path_join(cand, "Makefile")) {
+                            root = cand
+                        }
+                    }
+                }
+                diverge Result.Err(e) -> { }
+            }
+        }
+        shadow commit = ""
+        if git_is_repo(root) { commit = git_head(root) }
+        if sh_run("cp -a " + sh_quote(root + "/.") + " " + sh_quote(dst + "/")) != 0 {
+            die("failed to copy the unzipped tree")
+        }
+        rm_rf(path_join(dst, "build"))
+        rm_rf(path_join(dst, ".git"))
+        return commit
+    }
+    if looks_like_git_source(source) {
+        beam f"xforge: cloning {source} ..."
+        atom r = sh_cap("git clone " + sh_quote(source) + " " + sh_quote(dst))
+        if r.code != 0 {
+            eprintln(str_trim(r.out))
+            die(f"git clone failed for {source}")
+        }
+        // Check out the requested version as a ref when it
+        // resolves (a tag or branch); otherwise keep HEAD.
+        if git_out(dst, "rev-parse --verify --quiet " + sh_quote(version + "^{commit}")) != "" {
+            atom co2 = git_cap(dst, "checkout --quiet " + sh_quote(version))
+            if co2.code != 0 {
+                eprintln(str_trim(co2.out))
+                die(f"git checkout of '{version}' failed")
+            }
+            beam f"xforge: checked out {version}"
+        } else {
+            warn(f"'{version}' is not a ref in {source}; installing its default HEAD under that label")
+        }
+        atom commit = git_head(dst)
+        rm_rf(path_join(dst, ".git"))
+        return commit
+    }
+    // Local tree path (plain or file://).
+    shadow src = source
+    if str_starts_with(src, "file://") { src = str_slice_from(src, 7) }
+    src = abspath(src)
+    if !io_is_dir(src) { die(f"install source is not a directory: {src}") }
+    shadow commit = ""
+    if git_is_repo(src) { commit = git_head(src) }
+    // Copy the source snapshot: no build output, no .git, no
+    // stray compiler artifacts from earlier runs.
+    atom cmd = "cd " + sh_quote(src)
+        + " && tar --exclude='./build' --exclude='./.git'"
+        + " --exclude='./a.out' --exclude='./a.out.o'"
+        + " --exclude='./a.out_gen.cpp' --exclude='./a.out_xil_gen.cpp'"
+        + " -cf - . | (cd " + sh_quote(dst) + " && tar -xf -)"
+    if sh_run(cmd) != 0 { die(f"failed to copy the source tree from {src}") }
+    rm_rf(path_join(dst, "build"))
+    return commit
+}
+
+// Build the tree in <staging>/src and place the binary in
+// <staging>/bin/xphage. Returns the build kind actually
+// produced: "llvm" or "std". An LLVM failure falls back to
+// the transpiler-only build WITH a loud warning -- xforge
+// never claims an LLVM toolchain it did not build.
+pulse build_toolchain(staging: str, backend_flag: str) -> str {
+    atom src = path_join(staging, "src")
+    shadow jobs = os_cpu_count()
+    if jobs < 1 { jobs = 2 }
+    shadow kind = "std"
+    shadow llvm_root = ""
+    if backend_flag != "std" {
+        llvm_root = detect_llvm_root()
+        if llvm_root != "" {
+            beam f"xforge: building the LLVM backend (LLVM_ROOT={llvm_root}, -j{jobs}) ..."
+            atom rc1 = sh_run("make -C " + sh_quote(src) + " xprt")
+            atom rc2 = sh_run("make -C " + sh_quote(src) + " LLVM=1 LLVM_ROOT=" + sh_quote(llvm_root) + " -j" + f"{jobs}")
+            if rc2 == 0 && io_is_file(path_join(src, "build/llvm/xphage")) {
+                kind = "llvm"
+            } else {
+                warn("the LLVM build failed; falling back to the transpiler-only build")
+                llvm_root = ""
+            }
+        } else {
+            if backend_flag == "llvm" {
+                warn("no LLVM 18 dev tree found (looked in $XFORGE_LLVM_ROOT, $LLVM_ROOT, ~/llvm18/usr, /usr); falling back to the transpiler-only build")
+            } else {
+                beam "xforge: no LLVM 18 dev tree found; building the transpiler-only compiler"
+            }
+        }
+    }
+    if kind == "std" {
+        beam f"xforge: building the transpiler-only compiler (-j{jobs}) ..."
+        sh_run("make -C " + sh_quote(src) + " xprt")
+        atom rc = sh_run("make -C " + sh_quote(src) + " -j" + f"{jobs}")
+        if rc != 0 || !io_is_file(path_join(src, "build/std/xphage")) {
+            die("the compiler build failed (see the output above)")
+        }
+    }
+    atom built = path_join(src, "build/" + kind + "/xphage")
+    atom bindir = path_join(staging, "bin")
+    ensure_dir(bindir)
+    atom dest = path_join(bindir, "xphage")
+    probe io_copy(built, dest) {
+        diverge Result.Ok(n) -> { }
+        diverge Result.Err(e) -> { die(f"cannot install the built binary: {e.message}") }
+    }
+    sh_run("chmod +x " + sh_quote(dest))
+    // Stash the LLVM root actually used, for metadata: the
+    // caller re-reads it via detect + kind. Encoded by kind:
+    // kind==llvm implies detect_llvm_root() succeeded just now.
+    if kind == "llvm" { return "llvm|" + detect_llvm_root() }
+    return "std|"
+}
+
+// Verify a staged toolchain: the binary runs, and it compiles
+// and runs a hello-world program (in a scratch dir with the
+// xprt/ symlink the compiler's link step expects).
+pulse verify_toolchain(staging: str, kind: str) -> void {
+    atom bin = path_join(staging, "bin/xphage")
+    atom src = path_join(staging, "src")
+    atom v = sh_cap(sh_quote(bin) + " --version")
+    if v.code != 0 { die("verification failed: the built binary does not run (--version)") }
+    atom smoke = path_join(io_temp_dir(), f"xforge-smoke-{os_pid()}")
+    rm_rf(smoke)
+    ensure_dir(smoke)
+    sh_run("ln -s " + sh_quote(path_join(src, "xprt")) + " " + sh_quote(path_join(smoke, "xprt")))
+    write_file(path_join(smoke, "hello.xp"), "pulse main() {\n    beam \"xforge-smoke-ok\"\n}\n")
+    atom run = sh_cap("cd " + sh_quote(smoke) + " && XPHAGE_HOME=" + sh_quote(src) + " " + sh_quote(bin) + " hello.xp")
+    if run.code != 0 || !str_contains(run.out, "xforge-smoke-ok") {
+        eprintln(str_trim(run.out))
+        rm_rf(smoke)
+        die("verification failed: the built binary did not compile and run a hello-world program")
+    }
+    if kind == "llvm" {
+        atom run2 = sh_cap("cd " + sh_quote(smoke) + " && XPHAGE_HOME=" + sh_quote(src) + " " + sh_quote(bin) + " hello.xp --backend=llvm")
+        if run2.code != 0 || !str_contains(run2.out, "xforge-smoke-ok") {
+            eprintln(str_trim(run2.out))
+            rm_rf(smoke)
+            die("verification failed: the LLVM backend did not compile and run a hello-world program")
+        }
+    }
+    rm_rf(smoke)
+    beam "xforge: verified: the binary runs and compiles a hello-world program"
+}
+
+pulse cmd_install(version: str, from: str, backend_flag: str, force: bool) -> void {
+    must_valid_version(version)
+    if backend_flag != "" && backend_flag != "auto" && backend_flag != "llvm" && backend_flag != "std" {
+        die(f"unknown --backend '{backend_flag}' (expected auto, llvm or std)")
+    }
+    if is_installed(version) {
+        if !force { die(f"toolchain '{version}' is already installed (pass --force to reinstall it)") }
+        warn(f"reinstalling '{version}' (--force)")
+        if current_version() == version {
+            warn("it is the current toolchain; the default stays pointed at it")
+        }
+        rm_rf(tc_dir(version))
+    }
+    shadow source = from
+    if source == "" { source = default_remote() }
+    ensure_dir(toolchains_dir())
+    atom staging = path_join(toolchains_dir(), f".staging-{version}-{os_pid()}")
+    rm_rf(staging)
+    ensure_dir(staging)
+    beam f"xforge: installing toolchain '{version}' from {source} ..."
+    atom commit = fetch_source(staging, source, version)
+    atom src = path_join(staging, "src")
+    if !io_is_file(path_join(src, "Makefile")) || !io_is_dir(path_join(src, "library")) {
+        rm_rf(staging)
+        die("the source does not look like an XPhage compiler tree (no Makefile / library/ at its root)")
+    }
+    atom built = build_toolchain(staging, backend_flag)
+    atom parts = str_split(built, "|")
+    atom kind = parts.get(0)
+    shadow llvm_root = ""
+    if parts.len() > 1 { llvm_root = parts.get(1) }
+    verify_toolchain(staging, kind)
+    shadow backends = "transpiler,xil"
+    if kind == "llvm" { backends = "transpiler,llvm,xil" }
+    atom meta = spawn TcMeta {
+        version: version,
+        source: source,
+        commit: commit,
+        build: kind,
+        backends: backends,
+        llvm_root: llvm_root,
+        installed: os_date() + " " + os_time()
+    }
+    write_file(path_join(staging, "toolchain.toml"), render_meta(meta))
+    probe io_move(staging, tc_dir(version)) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { die(f"cannot move the toolchain into place: {e.message}") }
+    }
+    write_shims()
+    beam f"installed {version} (build: {kind}; backends: {backends})"
+    beam f"  binary: {tc_bin(version)}"
+    beam f"  tree:   {tc_src(version)}"
+    if commit != "" { beam f"  source commit: {commit}" }
+    if current_version() == "" {
+        set_current(version)
+        beam f"  it is now the current toolchain (shim: {path_join(shim_dir(), \"xphage\")})"
+    } else {
+        beam f"  switch to it with: xforge use {version}"
+    }
+}
+
+// ---------- list / use / current / which ---------------------
+
+pulse cmd_list() -> void {
+    atom vs = installed_versions()
+    if vs.len() == 0 {
+        beam "no toolchains installed"
+        beam f"install one with: xforge install <version> --from <compiler tree>"
+        return
+    }
+    atom cur = current_version()
+    shadow i = 0
+    while i < vs.len() {
+        atom v = vs.get(i)
+        atom m = read_meta(v)
+        shadow marker = "  "
+        if v == cur { marker = "* " }
+        shadow line = f"{marker}{v}  build={m.build} backends={m.backends}"
+        if m.commit != "" {
+            shadow c = m.commit
+            if str_len(c) > 12 { c = str_slice_to(c, 12) }
+            line = line + f" commit={c}"
+        }
+        if m.installed != "" { line = line + f" installed={m.installed}" }
+        beam line
+        if m.source != "" { beam f"    source: {m.source}" }
+        i += 1
+    }
+}
+
+pulse cmd_use(v: str) -> void {
+    must_valid_version(v)
+    must_installed(v)
+    set_current(v)
+    beam f"current toolchain: {v}"
+    beam f"  binary: {tc_bin(v)}"
+    beam f"  tree:   {tc_src(v)}  (XPHAGE_HOME for tools that need the tree)"
+}
+
+pulse cmd_current() -> void {
+    atom v = current_version()
+    if v == "" { die("no current toolchain (install one, then: xforge use <version>)") }
+    beam v
+}
+
+pulse cmd_which() -> void {
+    atom pin = pinned()
+    shadow v = pin.version
+    shadow via = "global default"
+    if v == "" {
+        v = current_version()
+    } else {
+        via = f"pinned by .xphage-version in {pin.dir}"
+    }
+    if v == "" { die("no active toolchain (no .xphage-version pin, no global default)") }
+    beam f"version: {v} ({via})"
+    if is_installed(v) {
+        beam f"binary:  {tc_bin(v)}"
+        beam f"tree:    {tc_src(v)}"
+        atom m = read_meta(v)
+        beam f"build:   {m.build} (backends: {m.backends})"
+    } else {
+        beam f"path:    {tc_dir(v)} (NOT installed)"
+        os_exit(1)
+    }
+}
+
+pulse cmd_local(v: str) -> void {
+    must_valid_version(v)
+    must_installed(v)
+    shadow cwd = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { cwd = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    write_file(path_join(cwd, ".xphage-version"), v + "\n")
+    beam f"pinned this project to {v} (.xphage-version)"
+    beam "the xphage shim resolves the pin automatically inside this directory tree"
+}
+
+pulse cmd_remove(v: str, force: bool) -> void {
+    must_valid_version(v)
+    must_installed(v)
+    atom cur = current_version()
+    if v == cur && !force {
+        die(f"'{v}' is the current toolchain; switch first (xforge use <other>) or pass --force")
+    }
+    rm_rf(tc_dir(v))
+    if v == cur {
+        probe io_delete(current_path()) {
+            diverge Result.Ok(b) -> { }
+            diverge Result.Err(e) -> { }
+        }
+        warn("it was the current toolchain; no default is set now (xforge use <version>)")
+    }
+    beam f"removed {v}"
+}
+
+// ---------- env / doctor -------------------------------------
+
+pulse cmd_env() -> void {
+    beam f"export XFORGE_HOME={sh_quote(forge_home())}"
+    beam f"export PATH={sh_quote(shim_dir())}:\"$PATH\""
+    atom v = current_version()
+    if v != "" && is_installed(v) {
+        beam f"export XPHAGE_HOME={sh_quote(tc_src(v))}"
+        beam f"# current toolchain: {v} -- refresh XPHAGE_HOME after 'xforge use'"
+    } else {
+        beam "# no current toolchain yet: XPHAGE_HOME not set"
+    }
+}
+
+pulse chk(ok: bool, label: str) -> int {
+    if ok { beam f"[ok]   {label}"; return 0 }
+    beam f"[FAIL] {label}"
+    return 1
+}
+
+pulse chkw(ok: bool, label: str) -> void {
+    if ok { beam f"[ok]   {label}" } else { beam f"[warn] {label}" }
+}
+
+pulse cmd_doctor() -> void {
+    shadow fails = 0
+    beam f"xforge home: {forge_home()}"
+    fails += chk(have_tool("git"), "git is on PATH")
+    fails += chk(have_tool("make"), "make is on PATH")
+    fails += chk(have_tool("g++") || have_tool("cc") || have_tool("c++"), "a C++ compiler is on PATH (needed to build toolchains)")
+    atom root = detect_llvm_root()
+    if root != "" {
+        beam f"[info] LLVM 18 dev tree: {root} (LLVM builds possible)"
+    } else {
+        beam "[info] LLVM 18 dev tree: none found (installs will be transpiler-only)"
+    }
+    atom vs = installed_versions()
+    beam f"[info] installed toolchains: {vs.len()}"
+    atom cur = current_version()
+    if cur == "" {
+        chkw(false, "no current toolchain set (xforge use <version>)")
+    } else {
+        fails += chk(is_installed(cur), f"current toolchain '{cur}' is installed")
+        if is_installed(cur) {
+            atom bin = tc_bin(cur)
+            fails += chk(sh_code("test -x " + sh_quote(bin)) == 0, f"binary is executable: {bin}")
+            atom v = sh_cap(sh_quote(bin) + " --version")
+            fails += chk(v.code == 0, "the current binary runs (--version)")
+            atom m = read_meta(cur)
+            atom banner_std = str_contains(v.out, "LLVM: disabled")
+            if m.build == "llvm" {
+                fails += chk(!banner_std, "metadata says build=llvm and the binary agrees")
+            } elif m.build == "std" {
+                chkw(banner_std, "metadata says build=std and the binary agrees")
+            }
+            // Smoke: compile + run hello via the toolchain tree.
+            atom smoke = path_join(io_temp_dir(), f"xforge-doctor-{os_pid()}")
+            rm_rf(smoke)
+            ensure_dir(smoke)
+            sh_run("ln -s " + sh_quote(path_join(tc_src(cur), "xprt")) + " " + sh_quote(path_join(smoke, "xprt")))
+            write_file(path_join(smoke, "hello.xp"), "pulse main() {\n    beam \"xforge-smoke-ok\"\n}\n")
+            atom run = sh_cap("cd " + sh_quote(smoke) + " && XPHAGE_HOME=" + sh_quote(tc_src(cur)) + " " + sh_quote(bin) + " hello.xp")
+            fails += chk(run.code == 0 && str_contains(run.out, "xforge-smoke-ok"), "the current binary compiles and runs a hello-world program")
+            rm_rf(smoke)
+        }
+    }
+    atom shim = path_join(shim_dir(), "xphage")
+    chkw(io_is_file(shim) && sh_code("test -x " + sh_quote(shim)) == 0, f"shim exists and is executable: {shim}")
+    atom path = env_or("PATH", "")
+    if str_contains(path, shim_dir()) {
+        beam "[ok]   the shim directory is on your PATH"
+    } else {
+        beam f"[warn] the shim directory is not on your PATH (add: export PATH={sh_quote(shim_dir())}:\"$PATH\")"
+    }
+    atom xh = env_or("XPHAGE_HOME", "")
+    if xh != "" && cur != "" && is_installed(cur) {
+        chkw(abspath(xh) == tc_src(cur), "XPHAGE_HOME matches the current toolchain tree (refresh with: eval \"$(xforge env)\")")
+    }
+    if fails > 0 {
+        beam f"doctor: {fails} check(s) FAILED"
+        os_exit(1)
+    }
+    beam "doctor: all checks passed"
+}
+
+// ---------- usage / main -------------------------------------
+
+pulse usage_text() -> str {
+    shadow t = "xforge 0.1.0 -- the XPhage toolchain installer and version manager\n\n"
+    t = t + "Usage:\n"
+    t = t + "  xforge install <version> [--from <source>] [--backend=auto|llvm|std] [--force]\n"
+    t = t + "                         install a toolchain version, building from source\n"
+    t = t + "                         <source>: a local compiler tree, a file:// path,\n"
+    t = t + "                         a .zip of a tree, or a git URL (default: the\n"
+    t = t + "                         xphage-lang/XPhage remote, checked out at <version>)\n"
+    t = t + "  xforge list            list installed toolchains (* = current)\n"
+    t = t + "  xforge use <version>   set the global default toolchain (alias: default)\n"
+    t = t + "  xforge current         print the global default version\n"
+    t = t + "  xforge which           show the active version (pin-aware) and its paths\n"
+    t = t + "  xforge local <version> pin the current project (.xphage-version)\n"
+    t = t + "  xforge remove <version> [--force]\n"
+    t = t + "                         uninstall a toolchain (alias: uninstall)\n"
+    t = t + "  xforge env             print export lines for your shell\n"
+    t = t + "  xforge doctor          run toolchain health checks\n"
+    t = t + "  xforge version | help\n\n"
+    t = t + "Layout: $XFORGE_HOME (default ~/.xphage) with\n"
+    t = t + "toolchains/<version>/, a `current` pointer file, and bin/xphage,\n"
+    t = t + "a generated shim that delegates to the active toolchain.\n"
+    t = t + "Environment: XFORGE_HOME, XFORGE_LLVM_ROOT / LLVM_ROOT (LLVM builds),\n"
+    t = t + "XFORGE_XPHAGE (compiler used to build xforge itself).\n"
+    return t
+}
+
+pulse main() {
+    atom args = os_args()
+    if args.len() < 2 {
+        beam usage_text()
+        os_exit(1)
+    }
+    atom cmd = args.get(1)
+    if cmd == "version" || cmd == "--version" {
+        beam "xforge 0.1.0"
+        os_exit(0)
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        beam usage_text()
+        os_exit(0)
+    }
+    shadow from = ""
+    shadow backend = ""
+    shadow force = false
+    atom positional: Vec<str> = spawn Vec<str> { }
+    shadow i = 2
+    while i < args.len() {
+        atom a = args.get(i)
+        i += 1
+        if str_starts_with(a, "--from=") {
+            from = str_slice_from(a, 7)
+        } elif a == "--from" && i < args.len() {
+            from = args.get(i)
+            i += 1
+        } elif str_starts_with(a, "--backend=") {
+            backend = str_slice_from(a, 10)
+        } elif a == "--backend" && i < args.len() {
+            backend = args.get(i)
+            i += 1
+        } elif a == "--force" {
+            force = true
+        } else {
+            positional.push(a)
+        }
+    }
+    if cmd == "install" {
+        if positional.len() < 1 { die("usage: xforge install <version> [--from <source>]") }
+        cmd_install(positional.get(0), from, backend, force)
+    } elif cmd == "list" {
+        cmd_list()
+    } elif cmd == "use" || cmd == "default" {
+        if positional.len() < 1 { die("usage: xforge use <version>") }
+        cmd_use(positional.get(0))
+    } elif cmd == "current" {
+        cmd_current()
+    } elif cmd == "which" {
+        cmd_which()
+    } elif cmd == "local" {
+        if positional.len() < 1 { die("usage: xforge local <version>") }
+        cmd_local(positional.get(0))
+    } elif cmd == "remove" || cmd == "uninstall" {
+        if positional.len() < 1 { die("usage: xforge remove <version> [--force]") }
+        cmd_remove(positional.get(0), force)
+    } elif cmd == "env" {
+        cmd_env()
+    } elif cmd == "doctor" {
+        cmd_doctor()
+    } else {
+        eprintln(f"xforge: unknown command '{cmd}'")
+        beam usage_text()
+        os_exit(1)
+    }
+}

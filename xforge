@@ -1,0 +1,87 @@
+#!/bin/sh
+# xforge -- launcher for the XPhage toolchain manager.
+#
+# xforge is written in XPhage (src/). This script builds the
+# xforge binary on first use (or when the sources change) with
+# an already-available ("seed") xphage compiler, then execs it.
+# That seed requirement is the bootstrap constraint discussed
+# in the README: xforge manages compiler installations, but
+# building xforge itself needs one working compiler, exactly
+# as with XPM and Spore.
+#
+# Compiler discovery (first match wins):
+#   1. $XFORGE_XPHAGE              explicit compiler binary
+#   2. $XPHAGE_HOME/build/llvm/xphage, then build/std/xphage
+#   3. xphage on $PATH (with $XPHAGE_HOME set, for library/)
+#
+# The compiled binary is cached in ./bin/xforge inside this repo.
+
+set -e
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BIN="$ROOT/bin/xforge"
+STAGE="$ROOT/.build"
+
+find_compiler() {
+    if [ -n "$XFORGE_XPHAGE" ] && [ -f "$XFORGE_XPHAGE" ]; then
+        echo "$XFORGE_XPHAGE"; return 0
+    fi
+    if [ -n "$XPHAGE_HOME" ]; then
+        if [ -f "$XPHAGE_HOME/build/llvm/xphage" ]; then
+            echo "$XPHAGE_HOME/build/llvm/xphage"; return 0
+        fi
+        if [ -f "$XPHAGE_HOME/build/std/xphage" ]; then
+            echo "$XPHAGE_HOME/build/std/xphage"; return 0
+        fi
+    fi
+    if command -v xphage >/dev/null 2>&1; then
+        command -v xphage; return 0
+    fi
+    return 1
+}
+
+needs_build() {
+    [ ! -x "$BIN" ] && return 0
+    for f in "$ROOT"/src/*.xh "$ROOT"/src/*.xp; do
+        [ "$f" -nt "$BIN" ] && return 0
+    done
+    return 1
+}
+
+if needs_build; then
+    XPHAGE=$(find_compiler) || {
+        echo "xforge: cannot find a seed xphage compiler." >&2
+        echo "Set XFORGE_XPHAGE=<path to xphage> or XPHAGE_HOME=<compiler tree>." >&2
+        exit 1
+    }
+    # XPHAGE_HOME: the tree containing library/ and xprt/.
+    if [ -z "$XPHAGE_HOME" ]; then
+        case "$XPHAGE" in
+            */build/*/xphage)
+                XPHAGE_HOME=$(dirname "$(dirname "$(dirname "$XPHAGE")")")
+                ;;
+            *)
+                echo "xforge: XPHAGE_HOME is not set and cannot be derived from $XPHAGE" >&2
+                exit 1
+                ;;
+        esac
+    fi
+    mkdir -p "$STAGE" "$ROOT/bin"
+    # The compiler's link step looks for xprt/ in the working
+    # directory; stage a symlink inside the build directory.
+    if [ ! -e "$STAGE/xprt" ]; then
+        ln -s "$XPHAGE_HOME/xprt" "$STAGE/xprt"
+    fi
+    echo "xforge: building xforge from source (one-time)..." >&2
+    # The compiler's multi-file path does not resolve stdlib
+    # ~links (the known limitation XPM documents), so the stdlib
+    # modules xforge uses are passed explicitly, dependencies
+    # first (core < string < io < os, collections).
+    L="$XPHAGE_HOME/library"
+    ( cd "$STAGE" && XPHAGE_HOME="$XPHAGE_HOME" "$XPHAGE" build \
+        "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
+        "$L/os/os.xh" "$L/collections/collections.xh" \
+        "$ROOT/src/util.xh" "$ROOT/src/main.xp" )
+    mv "$STAGE/a.out" "$BIN"
+fi
+
+exec "$BIN" "$@"

@@ -1,0 +1,105 @@
+# Release workflow for xforge -- the XPhage toolchain manager.
+#
+# On a v* tag: build the xforge binary per platform with a seed
+# compiler checked out from xphage-lang/XPhage (transpiler
+# backend; same rationale as ci.yml), package
+# xforge-<version>-<triple>.tar.gz with binary + README +
+# CHANGELOG, and attach the archives + SHA256SUMS to the
+# GitHub release.
+#
+# Platforms: Linux x86_64, macOS arm64, macOS x86_64 (native
+# Intel runner). Windows is deliberately NOT built yet: xforge
+# drives git/the compiler through POSIX shell assumptions and
+# has never been run on Windows -- shipping an unverified
+# binary would be dishonest. Add it once it is smoke-tested
+# there. Runners are pinned safe free labels only.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.triple }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+          - os: macos-15
+            triple: aarch64-apple-darwin
+          - os: macos-15-intel
+            triple: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check out the XPhage compiler
+        uses: actions/checkout@v5
+        with:
+          repository: xphage-lang/XPhage
+          path: xphage
+      - name: Build the seed compiler (transpiler backend)
+        run: |
+          make -C xphage
+          make -C xphage xprt
+      - name: Build xforge and package the archive
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage
+        run: |
+          version="${{ github.ref_name }}"
+          version="${version#v}"
+          # The tag must match the version the binary reports.
+          grep -q "xforge $version" src/main.xp || {
+            echo "tag v$version does not match version in src/main.xp" >&2
+            exit 1
+          }
+          chmod +x ./xforge
+          sh ./xforge version
+          stage="xforge-$version-${{ matrix.triple }}"
+          mkdir -p "$stage"
+          cp "bin/xforge" "$stage/xforge"
+          cp README.md CHANGELOG.md "$stage/"
+          [ -f LICENSE ] && cp LICENSE "$stage/" || true
+          cat > "$stage/BUILD-INFO" <<EOF
+          xforge $version (${{ matrix.triple }})
+          Built with the XPhage transpiler backend from xphage-lang/XPhage.
+          xforge is written in XPhage itself; it invokes an external
+          xphage compiler at runtime (see README).
+          EOF
+          tar -czf "$stage.tar.gz" "$stage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xforge-${{ matrix.triple }}
+          path: "*.tar.gz"
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Checksums and release upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" \
+            --title "xforge ${{ github.ref_name }}" \
+            --notes "See CHANGELOG.md." \
+            *.tar.gz SHA256SUMS || \
+          gh release upload "${{ github.ref_name }}" \
+            --repo "${{ github.repository }}" --clobber \
+            *.tar.gz SHA256SUMS

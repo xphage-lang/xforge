@@ -1,0 +1,227 @@
+// ============================================================
+// xforge -- util.xh: shell, git, file and misc helpers.
+//
+// xforge is written in XPhage itself (following the XPM/Spore
+// pattern). The stdlib process primitive is os_exec (shell
+// command, exit code, output INHERITED -- see library/os).
+// Output capture uses the standard idiom for system()-style
+// APIs: redirect the command's output to a temp file and read
+// the file back. Long-running output the user should watch
+// (compiler builds) deliberately uses the inherited form.
+// ============================================================
+
+~link "io"
+~link "os"
+~link "string"
+~link "collections"
+
+// ---- errors -------------------------------------------------
+
+pulse die(msg: str) -> void {
+    eprintln(f"xforge: error: {msg}")
+    os_exit(1)
+}
+
+pulse warn(msg: str) -> void {
+    eprintln(f"xforge: warning: {msg}")
+}
+
+// ---- environment --------------------------------------------
+
+pulse env_or(key: str, fallback: str) -> str {
+    shadow out = fallback
+    probe os_env_get(key) {
+        diverge Option.Some(v) -> { if v != "" { out = v } }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+// ---- shell --------------------------------------------------
+
+// Wrap s in single quotes for /bin/sh. Embedded single quotes
+// use the standard '\'' escape.
+pulse sh_quote(s: str) -> str {
+    return "'" + str_replace(s, "'", "'\\''") + "'"
+}
+
+forge ShRes {
+    code: int
+    out: str
+}
+
+// Run a shell command with output inherited (build output and
+// compiler errors reach the user verbatim). Returns exit code.
+pulse sh_run(cmd: str) -> int {
+    return os_exec(cmd)
+}
+
+// Run a shell command capturing combined stdout+stderr.
+pulse sh_cap(cmd: str) -> ShRes {
+    atom tmp = path_join(io_temp_dir(), f"xforge-cap-{os_pid()}.txt")
+    atom full = cmd + " > " + sh_quote(tmp) + " 2>&1"
+    atom code = os_exec(full)
+    shadow out = ""
+    probe io_read(tmp) {
+        diverge Result.Ok(s) -> { out = s }
+        diverge Result.Err(e) -> { out = "" }
+    }
+    probe io_delete(tmp) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { }
+    }
+    return spawn ShRes { code: code, out: out }
+}
+
+// Trimmed captured output of a command.
+pulse sh_out(cmd: str) -> str {
+    atom r = sh_cap(cmd)
+    return str_trim(r.out)
+}
+
+// Exit code of a command, output discarded.
+pulse sh_code(cmd: str) -> int {
+    atom r = sh_cap(cmd)
+    return r.code
+}
+
+// True when an executable is on PATH.
+pulse have_tool(name: str) -> bool {
+    return sh_code("command -v " + name) == 0
+}
+
+// ---- files --------------------------------------------------
+
+pulse read_file_or(path: str, fallback: str) -> str {
+    shadow out = fallback
+    probe io_read(path) {
+        diverge Result.Ok(s) -> { out = s }
+        diverge Result.Err(e) -> { out = fallback }
+    }
+    return out
+}
+
+pulse write_file(path: str, content: str) -> void {
+    probe io_write(path, content) {
+        diverge Result.Ok(n) -> { }
+        diverge Result.Err(e) -> { die(f"cannot write {path}: {e.message}") }
+    }
+}
+
+pulse ensure_dir(path: str) -> void {
+    if io_is_dir(path) { return }
+    probe io_mkdir_all(path) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { die(f"cannot create directory {path}: {e.message}") }
+    }
+}
+
+// Absolute, normalized form of a possibly relative path.
+pulse abspath(p: str) -> str {
+    if str_starts_with(p, "/") { return path_normalize(p) }
+    shadow cwd = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { cwd = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    return path_normalize(path_join(cwd, p))
+}
+
+// Recursive delete (io has no recursive remove; rm is the same
+// category of system tool as git/make, which xforge drives).
+pulse rm_rf(path: str) -> void {
+    sh_run("rm -rf " + sh_quote(path))
+}
+
+// ---- git ----------------------------------------------------
+
+pulse git_cap(dir: str, args: str) -> ShRes {
+    return sh_cap("git -C " + sh_quote(dir) + " " + args)
+}
+
+pulse git_out(dir: str, args: str) -> str {
+    atom r = git_cap(dir, args)
+    if r.code != 0 { return "" }
+    return str_trim(r.out)
+}
+
+pulse git_is_repo(dir: str) -> bool {
+    return git_out(dir, "rev-parse --git-dir") != ""
+}
+
+pulse git_head(dir: str) -> str {
+    return git_out(dir, "rev-parse HEAD")
+}
+
+// ---- flat metadata files ------------------------------------
+//
+// Toolchain metadata is a flat list of `key = "value"` lines
+// (no sections), written by xforge itself. meta_get reads one
+// key; meta_render renders a whole document from parallel
+// key/value lists (insertion order preserved).
+
+pulse meta_get(content: str, key: str) -> str {
+    atom lines = str_split_lines(content)
+    shadow i = 0
+    while i < lines.len() {
+        atom line = str_trim(lines.get(i))
+        atom eq = str_find(line, "=")
+        if eq > 0 {
+            atom k = str_trim(str_slice_to(line, eq))
+            if k == key {
+                shadow v = str_trim(str_slice_from(line, eq + 1))
+                if str_starts_with(v, "\"") && str_ends_with(v, "\"") && str_len(v) >= 2 {
+                    v = str_slice(v, 1, str_len(v) - 1)
+                }
+                return v
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+// Escape a value for a quoted metadata line.
+pulse meta_escape(s: str) -> str {
+    shadow out = str_replace(s, "\\", "\\\\")
+    out = str_replace(out, "\"", "\\\"")
+    out = str_replace(out, "\n", " ")
+    return out
+}
+
+// ---- string lists -------------------------------------------
+
+pulse sort_strs(v: ref Vec<str>) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    shadow i = 0
+    while i < v.len() {
+        out.push(v.get(i))
+        i += 1
+    }
+    shadow a = 1
+    while a < out.len() {
+        atom key = out.get(a)
+        shadow b = a - 1
+        shadow done = false
+        while b >= 0 && !done {
+            if out.get(b) > key {
+                out.set(b + 1, out.get(b))
+                b -= 1
+            } else {
+                done = true
+            }
+        }
+        out.set(b + 1, key)
+        a += 1
+    }
+    return out
+}
+
+pulse strs_contains(v: ref Vec<str>, s: str) -> bool {
+    shadow i = 0
+    while i < v.len() {
+        if v.get(i) == s { return true }
+        i += 1
+    }
+    return false
+}

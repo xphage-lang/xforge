@@ -1,0 +1,79 @@
+# CI for xforge -- the XPhage toolchain manager.
+#
+# xforge is written in XPhage itself, so CI first builds a seed
+# compiler: a fresh checkout of xphage-lang/XPhage, transpiler
+# backend only (`make` + `make xprt`, no LLVM needed). This is
+# deliberately NOT a download of a pinned XPhage release
+# archive: checkout+build works before the first compiler
+# release exists, always tests against the compiler's current
+# main, and needs no asset-naming contract. (Same approach the
+# Spore registry workflows already use.)
+#
+# Runners are pinned safe free labels only (ubuntu-24.04,
+# macos-15) -- no -latest moving targets, no paid labels.
+# Scripts are invoked via bash/sh so lost executable bits
+# (zip uploads) cannot break CI.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (build + e2e)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check out the XPhage compiler
+        uses: actions/checkout@v5
+        with:
+          repository: xphage-lang/XPhage
+          path: xphage
+      - name: Build the seed compiler (transpiler backend)
+        run: |
+          make -C xphage
+          make -C xphage xprt
+      - name: Build xforge and run the e2e suite (offline)
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage
+        run: |
+          chmod +x ./xforge tests/run_e2e.sh
+          sh ./xforge version
+          bash tests/run_e2e.sh
+
+  macos:
+    name: macOS arm64 (smoke)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check out the XPhage compiler
+        uses: actions/checkout@v5
+        with:
+          repository: xphage-lang/XPhage
+          path: xphage
+      - name: Build the seed compiler (transpiler backend)
+        run: |
+          make -C xphage
+          make -C xphage xprt
+      - name: Build xforge and smoke-test it
+        # Smoke only: the full e2e suite is Linux-verified;
+        # generated programs link the system clang++ here.
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage
+        run: |
+          chmod +x ./xforge
+          sh ./xforge version
+          sh ./xforge help
