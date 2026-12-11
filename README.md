@@ -65,6 +65,24 @@ source, which is currently the only way to obtain it at all.
 
 ## Install / build
 
+One command installs xforge **and** the XPhage compiler it needs
+(latest official releases, SHA-256 verified):
+
+```sh
+curl -sSf https://raw.githubusercontent.com/xphage-lang/xforge/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/xphage-lang/xforge/main/scripts/install.ps1 | iex
+```
+
+Both install into `~/.xphage/bin` (one PATH entry covers `xphage`,
+`xpm` and `xforge`); pass `--no-compiler` / `-NoCompiler` for the
+tool only.
+
+
 Release archives cover Linux x86_64 + ARM64, macOS arm64 +
 x86_64, and Windows x86_64 + ARM64 (`.zip` with `xforge.exe`
 plus its bundled MinGW runtime DLLs — keep them together).

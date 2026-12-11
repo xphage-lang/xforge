@@ -119,6 +119,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             unzip
+            curl
       - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
         if: matrix.msystem == 'CLANGARM64'
         uses: msys2/setup-msys2@v2
@@ -130,12 +131,19 @@ jobs:
             mingw-w64-clang-aarch64-clang
             mingw-w64-clang-aarch64-gcc-compat
             unzip
+            curl
       - name: Fetch latest XPhage release, build xforge.exe, bundle DLLs
         shell: msys2 {0}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          set -o pipefail
+          echo "MSYSTEM=${MSYSTEM:-?} PATH=$PATH"
+          for t in gh curl unzip sha256sum cygpath ldd; do
+            echo "tool $t: $(command -v $t || echo MISSING)"
+          done
+          set -x
           sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
           HOME_U="$PWD/xphage-home"
           export XPHAGE_HOME="$(cygpath -w "$HOME_U")"
@@ -147,11 +155,28 @@ jobs:
             "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
             "$L/os/os.xh" "$L/collections/collections.xh" \
             "$R/src/util.xh" "$R/src/main.xp"
+          ls -la
+          if [ ! -f a.out.exe ]; then
+            echo "ERROR: compiler produced no a.out.exe (see ls above)" >&2
+            exit 1
+          fi
           mv a.out.exe ../bin/xforge.exe
           cd ..
+          ldd bin/xforge.exe || true
+          # Bundle every DLL resolved from the MSYS2 tree
+          # (the msystem prefix, or /usr/bin for MSYS-runtime
+          # DLLs); system DLLs under /c/Windows stay unbundled.
           ldd bin/xforge.exe \
-            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" \
+                'index($3, p) == 1 || index($3, "/usr/bin/") == 1 {print $3}' \
             | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          ls -la bin/
+          # Fail loud here, with ldd output above, rather
+          # than in the no-MSYS2-on-PATH smoke step.
+          if ldd bin/xforge.exe | grep -i "not found"; then
+            echo "ERROR: unresolved DLLs after bundling" >&2
+            exit 1
+          fi
           ls bin/
           {
             echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"

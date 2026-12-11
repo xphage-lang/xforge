@@ -67,6 +67,18 @@ via `$XFORGE_XPHAGE`, `$XPHAGE_HOME`, or `PATH`.
   generated PATH shim; `eval "$(xforge env)"` wires up
   `XFORGE_HOME`, `PATH`, and `XPHAGE_HOME`.
 
+### Fixed
+
+- CI/release compiler fetch no longer depends on the `gh`
+  CLI being on `PATH` (the MSYS2 shell on Windows runners
+  starts with a minimal `PATH` without GitHub CLI, which
+  failed every Windows job instantly): `fetch-xphage.sh`
+  tries `gh`, then falls back loudly to `curl` + the public
+  GitHub API, with the same mandatory `SHA256SUMS`
+  verification either way. Windows DLL bundling now also
+  covers `/usr/bin` DLLs and fails in the build step, with
+  `ldd` output, if anything is unresolved.
+
 ### Known gaps
 
 - **Source builds only for toolchains.** `xforge install`
