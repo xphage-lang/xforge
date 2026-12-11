@@ -65,8 +65,13 @@ source, which is currently the only way to obtain it at all.
 
 ## Install / build
 
-xforge ships as XPhage source plus a launcher. You need a seed
-`xphage` compiler (v0.1.0) built from the `xphage-lang/XPhage` tree.
+Release archives cover Linux x86_64 + ARM64, macOS arm64 +
+x86_64, and Windows x86_64 + ARM64 (`.zip` with `xforge.exe`
+plus its bundled MinGW runtime DLLs — keep them together).
+From source, xforge ships as XPhage source plus a launcher;
+you need a seed `xphage` compiler: the latest official
+XPhage release archive works (`XPHAGE_HOME` at the extracted
+archive), as does a hand-built tree.
 
 ```sh
 git clone https://github.com/xphage-lang/xforge
@@ -80,7 +85,8 @@ first use (and whenever the sources change), then execs it.
 Seed compiler discovery, first match wins:
 
 1. `$XFORGE_XPHAGE`
-2. `$XPHAGE_HOME/build/llvm/xphage`, then `$XPHAGE_HOME/build/std/xphage`
+2. `$XPHAGE_HOME/bin/xphage` (release archive), then
+   `$XPHAGE_HOME/build/llvm/xphage`, then `$XPHAGE_HOME/build/std/xphage`
 3. `xphage` on `$PATH` (with `$XPHAGE_HOME` set, for `library/`)
 
 ## Usage
@@ -258,29 +264,31 @@ It exits non-zero if any hard check fails.
   execution is the stdlib `os_exec`; output the user should
   watch (builds) is inherited verbatim, queries are captured
   via the temp-file idiom, exactly as in XPM.
-- xforge drives `git`, `make`, `tar`, `unzip`, `rm` as external
-  tools — the same category of dependency as XPM's use of
-  `git`/`sha256sum`.
+- xforge drives `git` and `make` as external tools (plus
+  `unzip` on POSIX / PowerShell `Expand-Archive` on Windows
+  for zip sources); tree copying and removal are its own.
 
 ## Limitations (v0.1.0, honestly)
 
-- **Source builds only.** The spec's distribution mechanism
-  (19.9) is prebuilt archives from GitHub Releases, with
-  mandatory SHA-256 + Ed25519 verification (19.8). No release
-  artifacts exist yet — the compiler has never been released —
-  so v0.1.0 builds from source and performs **no** checksum or
-  signature verification of toolchains (there is also no working
-  cryptography in the stdlib yet; XPM has the same gap for
-  package signatures). When release artifacts exist, downloads
-  must gain the spec's verification before they are trusted.
+- **Toolchain installs are source builds only.** The spec's
+  distribution mechanism (19.9) is prebuilt archives from
+  GitHub Releases, with mandatory SHA-256 + Ed25519
+  verification (19.8). Compiler releases exist now, but
+  `xforge install` does not download them yet: v0.1.0 builds
+  from source and performs **no** checksum or signature
+  verification of installed toolchains. (CI/release builds of
+  xforge itself do use the latest official compiler release,
+  checksum-verified.)
 - **`install latest` / `install nightly`, `list --available`,
   and `update` are not implemented** (spec 19.3): they need a
   releases feed that does not exist. `install <version>` with a
   git source is the working path.
-- **No Windows/macOS support in practice**: developed and tested
-  on Linux only, like the rest of the v0.1.0 ecosystem. The
-  spec's platform detection (19.7) matters once prebuilt
-  binaries exist.
+- **Windows/macOS are smoke-tested, not e2e-proven**: Linux
+  (x86_64 + ARM64) runs the full e2e suite in CI; macOS arm64
+  and Windows (x86_64 + ARM64) are CI smoke tests. On Windows
+  the shim is `bin/xphage.bat`, `xforge env` prints cmd-style
+  `set` lines, and installing a toolchain from source needs
+  `git` plus MSYS2 `make`/`g++` on PATH.
 - The install-time version label is trusted (see *Version
   source*): xforge records the source commit when it can, but
   it cannot yet prove a tree *is* the version its label claims.

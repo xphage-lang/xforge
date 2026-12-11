@@ -10,20 +10,19 @@
 # Release is published, a final job bumps CHANGELOG.md and
 # commits the emptied [Unreleased] back to the default branch.
 #
-# Build: xforge binary per platform with a seed compiler
-# checked out from xphage-lang/XPhage (transpiler backend;
-# same rationale as ci.yml), packaged as
-# xforge-<version>-<triple>.tar.gz with binary + README +
-# CHANGELOG + LICENSE + BUILD-INFO, attached with SHA256SUMS
-# to the GitHub release. Any platform failure means no
-# publish -- a partial release is impossible by design.
+# Build: xforge binary per platform with the LATEST official
+# XPhage release archive for that platform (downloaded from
+# xphage-lang/XPhage, SHA256SUMS-verified by
+# scripts/fetch-xphage.sh, fail-loud, no from-source seed),
+# packaged as xforge-<version>-<triple>.tar.gz (Windows: .zip
+# with xforge.exe + bundled MinGW DLLs) with binary + README +
+# CHANGELOG + LICENSE + BUILD-INFO, attached with SHA256SUMS.
+# Any platform failure means no publish.
 #
-# Platforms: Linux x86_64, macOS arm64, macOS x86_64 (native
-# Intel runner). Windows is deliberately NOT built yet: xforge
-# drives git/the compiler through POSIX shell assumptions and
-# has never been run on Windows -- shipping an unverified
-# binary would be dishonest. Add it once it is smoke-tested
-# there. Runners are pinned safe free labels only.
+# Platforms (same six as XPhage compiler releases): Linux
+# x86_64 + ARM64, macOS arm64 + x86_64, Windows x86_64 +
+# ARM64. Windows needs MSYS2 only for g++/unzip at build time.
+# Runners are pinned safe free labels only.
 name: Release
 
 on:
@@ -90,8 +89,8 @@ jobs:
           if-no-files-found: error
 
   build:
-    needs: preflight
     name: Build ${{ matrix.triple }}
+    needs: preflight
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -100,30 +99,40 @@ jobs:
         include:
           - os: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
           - os: macos-15
             triple: aarch64-apple-darwin
           - os: macos-15-intel
             triple: x86_64-apple-darwin
+          - os: windows-2022
+            triple: x86_64-pc-windows-gnu
+            msystem: UCRT64
+            msys_prefix: /ucrt64
+          - os: windows-11-arm
+            triple: aarch64-pc-windows-gnullvm
+            msystem: CLANGARM64
+            msys_prefix: /clangarm64
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - name: Check out the XPhage compiler
-        uses: actions/checkout@v7
-        with:
-          repository: xphage-lang/XPhage
-          path: xphage
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
-      - name: Build xforge and package the archive
+
+      # ---- Unix (Linux + macOS) ----
+      - name: Fetch the latest XPhage release (unix)
+        if: runner.os != 'Windows'
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+      - name: Build xforge and package the archive (unix)
+        if: runner.os != 'Windows'
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
         run: |
           version="${{ needs.preflight.outputs.version }}"
           chmod +x ./xforge
-          sh ./xforge version
+          sh sh ./xforge version
+          sh ./xforge help > /dev/null
           stage="xforge-$version-${{ matrix.triple }}"
           mkdir -p "$stage"
           cp "bin/xforge" "$stage/xforge"
@@ -131,15 +140,116 @@ jobs:
           [ -f LICENSE ] && cp LICENSE "$stage/" || true
           cat > "$stage/BUILD-INFO" <<EOF
           xforge $version (${{ matrix.triple }})
-          Built with the XPhage transpiler backend from xphage-lang/XPhage.
+          Built with XPhage $(cat xphage-home/VERSION), the latest official
+          xphage-lang/XPhage release at build time (checksum-verified).
           xforge is written in XPhage itself; it invokes an external
           xphage compiler at runtime (see README).
           EOF
           tar -czf "$stage.tar.gz" "$stage"
+          ls -lh "$stage.tar.gz"
+
+      # ---- Windows ----
+      # MSYS2 provides only the g++ the compiler's link step
+      # invokes for generated programs (UCRT64 gcc on x86_64;
+      # CLANGARM64 clang + gcc-compat wrappers on ARM64, where
+      # no GCC port exists) plus unzip. The compiler itself is
+      # the official release binary fetched below.
+      - name: Set up MSYS2 (UCRT64 g++, Windows x86_64)
+        if: matrix.msystem == 'UCRT64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+      - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
+        if: matrix.msystem == 'CLANGARM64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-gcc-compat
+            unzip
+      - name: Fetch latest XPhage release, build xforge.exe, stage archive (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+          HOME_U="$PWD/xphage-home"
+          # Native exes get Windows-spelling paths via env/argv;
+          # the shell keeps unix spelling for its own commands.
+          export XPHAGE_HOME="$(cygpath -w "$HOME_U")"
+          mkdir -p .build bin
+          cd .build
+          # Same explicit stdlib bridging as the POSIX launcher
+          # (the compiler's multi-file path does not resolve
+          # stdlib ~links), dependencies first.
+          L="$(cygpath -w "$HOME_U/library")"
+          R="$(cygpath -w "$OLDPWD")"
+          "$HOME_U/bin/xphage.exe" build -o a.out \
+            "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
+            "$L/os/os.xh" "$L/collections/collections.xh" \
+            "$R/src/util.xh" "$R/src/main.xp"
+          mv a.out.exe ../bin/xforge.exe
+          cd ..
+          # xforge.exe links the MinGW runtime dynamically; bundle
+          # the DLLs it needs next to it, exactly as the XPhage
+          # release archives do, so it runs with no MSYS2 on PATH.
+          ldd bin/xforge.exe \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          version="${{ needs.preflight.outputs.version }}"
+          stage="xforge-$version-${{ matrix.triple }}"
+          mkdir -p "$stage"
+          cp bin/xforge.exe "$stage/"
+          for dll in bin/*.dll; do [ -e "$dll" ] && cp "$dll" "$stage/"; done
+          cp README.md CHANGELOG.md "$stage/"
+          [ -f LICENSE ] && cp LICENSE "$stage/" || true
+          cat > "$stage/BUILD-INFO" <<EOF
+          xforge $version (${{ matrix.triple }})
+          Built with XPhage $(cat xphage-home/VERSION), the latest official
+          xphage-lang/XPhage release at build time (checksum-verified).
+          xforge is written in XPhage itself; it invokes an external
+          xphage compiler at runtime (see README). The .dll files next
+          to xforge.exe are its MinGW runtime; keep them together.
+          Installing toolchains from source also needs git and MSYS2 make/g++ on PATH.
+          EOF
+          ls -lh "$stage"
+          {
+            echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"
+            echo "MSYS_BIN=$(cygpath -w "${{ matrix.msys_prefix }}/bin")"
+            echo "XFORGE_STAGE=$stage"
+          } >> "$(cygpath -u "$GITHUB_ENV")"
+      - name: xforge.exe runs without MSYS2 on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          .\bin\xforge.exe version
+          if ($LASTEXITCODE -ne 0) { throw "xforge.exe failed without MSYS2 on PATH (missing bundled DLL?)" }
+          .\bin\xforge.exe help > $null
+          if ($LASTEXITCODE -ne 0) { throw "xforge.exe help failed" }
+      - name: Package the archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path $env:XFORGE_STAGE -DestinationPath "$env:XFORGE_STAGE.zip"
+          Get-ChildItem "$env:XFORGE_STAGE.zip"
+
       - uses: actions/upload-artifact@v4
         with:
           name: xforge-${{ needs.preflight.outputs.version }}-${{ matrix.triple }}
-          path: "*.tar.gz"
+          path: |
+            *.tar.gz
+            *.zip
           if-no-files-found: error
 
   release:
@@ -162,7 +272,7 @@ jobs:
         run: |
           cd assets
           ls -lh
-          sha256sum xforge-*.tar.gz > SHA256SUMS
+          sha256sum xforge-*.tar.gz xforge-*.zip > SHA256SUMS
           cat SHA256SUMS
           V="${{ needs.preflight.outputs.version }}"
           {
@@ -174,12 +284,12 @@ jobs:
             echo "### Install"
             echo ""
             echo "Download the archive for your platform below, extract it anywhere,"
-            echo "and put the \`xforge\` binary on your PATH. xforge invokes an external"
+            echo "and put the \`xforge\` binary (Windows: \`xforge.exe\`, keeping bundled \`.dll\` files next to it) on your PATH. xforge invokes an external"
             echo "\`xphage\` compiler at runtime -- see the README inside the archive."
             echo ""
             echo "### Assets"
             echo ""
-            for f in xforge-*.tar.gz; do
+            for f in xforge-*.tar.gz xforge-*.zip; do
               [ -e "$f" ] || continue
               echo "- \`$f\`"
             done
@@ -201,7 +311,7 @@ jobs:
             # tag): refresh assets and notes in place instead of
             # failing on "release already exists".
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --clobber assets/xforge-*.tar.gz assets/SHA256SUMS
+              --clobber assets/xforge-*.tar.gz assets/xforge-*.zip assets/SHA256SUMS
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "xforge $TAG" --notes-file RELEASE_NOTES.md
           else
@@ -209,7 +319,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "xforge $TAG" \
               --notes-file RELEASE_NOTES.md \
-              assets/xforge-*.tar.gz assets/SHA256SUMS
+              assets/xforge-*.tar.gz assets/xforge-*.zip assets/SHA256SUMS
           fi
 
   # Moves CHANGELOG.md's [Unreleased] content under this

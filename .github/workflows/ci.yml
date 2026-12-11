@@ -1,18 +1,22 @@
 # CI for xforge -- the XPhage toolchain manager.
 #
-# xforge is written in XPhage itself, so CI first builds a seed
-# compiler: a fresh checkout of xphage-lang/XPhage, transpiler
-# backend only (`make` + `make xprt`, no LLVM needed). This is
-# deliberately NOT a download of a pinned XPhage release
-# archive: checkout+build works before the first compiler
-# release exists, always tests against the compiler's current
-# main, and needs no asset-naming contract. (Same approach the
-# Spore registry workflows already use.)
+# xforge is written in XPhage itself, so CI needs a compiler.
+# It downloads the LATEST official XPhage release archive for
+# the runner's platform from xphage-lang/XPhage (verified
+# against that release's SHA256SUMS by
+# scripts/fetch-xphage.sh, fail-loud, no fallback) -- the
+# compiler users actually have, not a from-source seed build.
+# The e2e suite additionally checks out the compiler SOURCE
+# tree, purely as the fixture toolchain it installs.
 #
-# Runners are pinned safe free labels only (ubuntu-24.04,
-# macos-15) -- no -latest moving targets, no paid labels.
-# Scripts are invoked via bash/sh so lost executable bits
-# (zip uploads) cannot break CI.
+# Platforms: Linux x86_64 + ARM64 (full e2e), macOS arm64
+# (smoke), Windows x86_64 + ARM64 (smoke: build xforge.exe,
+# prove it runs without MSYS2 on PATH, then use/current/
+# which/local/remove + xphage.bat shim delegation through
+# cmd.exe against a seeded toolchain). Windows needs MSYS2
+# only for the g++ the compiler's link step invokes and for
+# unzip; the compiler itself is the official release binary.
+# Runners are pinned safe free labels only.
 name: CI
 
 on:
@@ -31,23 +35,34 @@ permissions:
 
 jobs:
   linux:
-    name: Linux (build + e2e)
-    runs-on: ubuntu-24.04
+    name: Linux ${{ matrix.label }} (build + e2e)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: x86_64
+            triple: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            label: ARM64
+            triple: aarch64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v7
-      - name: Check out the XPhage compiler
+      - name: Check out the XPhage source tree (e2e install fixture)
         uses: actions/checkout@v7
         with:
           repository: xphage-lang/XPhage
-          path: xphage
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
+          path: xphage-src
+      - name: Fetch the latest XPhage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
       - name: Build xforge and run the e2e suite (offline)
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
+          XFORGE_E2E_TREE: ${{ github.workspace }}/xphage-src
         run: |
           chmod +x ./xforge tests/run_e2e.sh
           sh ./xforge version
@@ -59,21 +74,130 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Check out the XPhage compiler
-        uses: actions/checkout@v7
-        with:
-          repository: xphage-lang/XPhage
-          path: xphage
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
-      - name: Build xforge and smoke-test it
-        # Smoke only: the full e2e suite is Linux-verified;
-        # generated programs link the system clang++ here.
+      - name: Fetch the latest XPhage release
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh aarch64-apple-darwin "$PWD/xphage-home"
+      - name: Build xforge and smoke-test it
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
+          XFORGE_HOME: ${{ runner.temp }}/xforge-home
         run: |
           chmod +x ./xforge
           sh ./xforge version
-          sh ./xforge help
+          sh ./xforge help > /dev/null
+          sh ./xforge list
+          sh ./xforge env
+
+  windows:
+    name: Windows ${{ matrix.label }} (smoke)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            label: x86_64
+            triple: x86_64-pc-windows-gnu
+            msystem: UCRT64
+            msys_prefix: /ucrt64
+          - os: windows-11-arm
+            label: ARM64
+            triple: aarch64-pc-windows-gnullvm
+            msystem: CLANGARM64
+            msys_prefix: /clangarm64
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up MSYS2 (UCRT64 g++, Windows x86_64)
+        if: matrix.msystem == 'UCRT64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+      - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
+        if: matrix.msystem == 'CLANGARM64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-gcc-compat
+            unzip
+      - name: Fetch latest XPhage release, build xforge.exe, bundle DLLs
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+          HOME_U="$PWD/xphage-home"
+          export XPHAGE_HOME="$(cygpath -w "$HOME_U")"
+          mkdir -p .build bin
+          cd .build
+          L="$(cygpath -w "$HOME_U/library")"
+          R="$(cygpath -w "$OLDPWD")"
+          "$HOME_U/bin/xphage.exe" build -o a.out \
+            "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
+            "$L/os/os.xh" "$L/collections/collections.xh" \
+            "$R/src/util.xh" "$R/src/main.xp"
+          mv a.out.exe ../bin/xforge.exe
+          cd ..
+          ldd bin/xforge.exe \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          ls bin/
+          {
+            echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"
+            echo "MSYS_BIN=$(cygpath -w "${{ matrix.msys_prefix }}/bin")"
+          } >> "$(cygpath -u "$GITHUB_ENV")"
+      - name: xforge.exe runs without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          .\bin\xforge.exe version
+          if ($LASTEXITCODE -ne 0) { throw "xforge.exe failed without MSYS2 on PATH (missing bundled DLL?)" }
+          .\bin\xforge.exe help > $null
+          if ($LASTEXITCODE -ne 0) { throw "xforge.exe help failed" }
+      - name: Smoke test (use/current/which/local/shim/remove via cmd.exe)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:MSYS_BIN;$env:PATH"
+          $xf = Join-Path $env:GITHUB_WORKSPACE "bin\xforge.exe"
+          $env:XFORGE_HOME = Join-Path $env:RUNNER_TEMP "xforge-home"
+          # Seed a toolchain from the fetched release layout so
+          # switching/shim delegation is observable without a
+          # full source build of the compiler on Windows.
+          $tc = Join-Path $env:XFORGE_HOME "toolchains\0.1.0"
+          New-Item -ItemType Directory -Force "$tc\bin", "$tc\src" | Out-Null
+          Copy-Item "$env:XPHAGE_HOME\bin\xphage.exe" "$tc\bin\"
+          Get-ChildItem "$env:XPHAGE_HOME\bin\*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "$tc\bin\"
+          Copy-Item -Recurse "$env:XPHAGE_HOME\library" "$tc\src\library"
+          Copy-Item -Recurse "$env:XPHAGE_HOME\xprt" "$tc\src\xprt"
+          & $xf list
+          & $xf use 0.1.0
+          if ($LASTEXITCODE -ne 0) { throw "xforge use failed" }
+          $cur = & $xf current
+          if ($cur -notmatch "0.1.0") { throw "current mismatch: $cur" }
+          & $xf which
+          if ($LASTEXITCODE -ne 0) { throw "xforge which failed" }
+          & $xf env
+          $proj = Join-Path $env:RUNNER_TEMP "proj"
+          New-Item -ItemType Directory -Force $proj | Out-Null
+          Set-Location $proj
+          & $xf local 0.1.0
+          if ($LASTEXITCODE -ne 0) { throw "xforge local failed" }
+          $shim = Join-Path $env:XFORGE_HOME "bin\xphage.bat"
+          if (-not (Test-Path $shim)) { throw "xphage.bat shim not generated" }
+          $out = cmd /c "`"$shim`" --version" 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch "X-Phage Language") { throw "shim delegation failed" }
+          Set-Location $env:RUNNER_TEMP
+          & $xf remove 0.1.0 --force
+          if ($LASTEXITCODE -ne 0) { throw "xforge remove failed" }

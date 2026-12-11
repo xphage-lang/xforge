@@ -2,7 +2,10 @@
 // xforge -- util.xh: shell, git, file and misc helpers.
 //
 // xforge is written in XPhage itself (following the XPM/Spore
-// pattern). The stdlib process primitive is os_exec (shell
+// pattern). Portability mirrors XPM: os_exec is system()
+// (/bin/sh on POSIX, cmd.exe on Windows), so quoting, removal,
+// links and copying branch on is_windows() where shells differ.
+// The stdlib process primitive is os_exec (shell
 // command, exit code, output INHERITED -- see library/os).
 // Output capture uses the standard idiom for system()-style
 // APIs: redirect the command's output to a temp file and read
@@ -37,12 +40,51 @@ pulse env_or(key: str, fallback: str) -> str {
     return out
 }
 
+// ---- platform -----------------------------------------------
+
+pulse is_windows() -> bool { return os_platform() == "windows" }
+pulse exe_suffix() -> str { if is_windows() { return ".exe" } return "" }
+pulse is_abs_path(p: str) -> bool {
+    if str_starts_with(p, "/") { return true }
+    if str_starts_with(p, "\\\\") { return true }
+    if p.len() >= 3 && p.slice(1, 2) == ":" && (p.slice(2, 3) == "/" || p.slice(2, 3) == "\\") {
+        atom c = p.slice(0, 1)
+        return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+    }
+    return false
+}
+pulse last_sep(p: str) -> int {
+    shadow i = p.len() - 1
+    while i >= 0 { atom c = p.slice(i, i + 1); if c == "/" || c == "\\" { return i } i -= 1 }
+    return 0 - 1
+}
+pulse dir_name(p: str) -> str {
+    shadow n = p.len()
+    while n > 1 { atom c = p.slice(n - 1, n); if c != "/" && c != "\\" { break } n -= 1 }
+    atom q = str_slice_to(p, n)
+    atom idx = last_sep(q)
+    if idx < 0 { return "" }
+    if idx == 0 { return str_slice_to(q, 1) }
+    if idx == 2 && q.slice(1, 2) == ":" { return str_slice_to(q, 3) }
+    return str_slice_to(q, idx)
+}
+pulse win_path(p: str) -> str { return str_replace(p, "/", "\\") }
+
 // ---- shell --------------------------------------------------
 
-// Wrap s in single quotes for /bin/sh. Embedded single quotes
-// use the standard '\'' escape.
+// Quote one argument for the platform shell (POSIX single
+// quotes; cmd.exe/C-runtime double quotes on Windows).
 pulse sh_quote(s: str) -> str {
-    return "'" + str_replace(s, "'", "'\\''") + "'"
+    if !is_windows() { return "'" + str_replace(s, "'", "'\\''") + "'" }
+    shadow out = "\""
+    shadow i = 0
+    while i < s.len() {
+        atom c = s.slice(i, i + 1)
+        if c == "\"" { out = out + "\\\"" } else { out = out + c }
+        i += 1
+    }
+    if str_ends_with(s, "\\") { out = out + "\\" }
+    return out + "\""
 }
 
 forge ShRes {
@@ -53,6 +95,8 @@ forge ShRes {
 // Run a shell command with output inherited (build output and
 // compiler errors reach the user verbatim). Returns exit code.
 pulse sh_run(cmd: str) -> int {
+    // Extra quote pair: cmd /c strips first/last quote.
+    if is_windows() { return os_exec("\"" + cmd + "\"") }
     return os_exec(cmd)
 }
 
@@ -60,7 +104,8 @@ pulse sh_run(cmd: str) -> int {
 pulse sh_cap(cmd: str) -> ShRes {
     atom tmp = path_join(io_temp_dir(), f"xforge-cap-{os_pid()}.txt")
     atom full = cmd + " > " + sh_quote(tmp) + " 2>&1"
-    atom code = os_exec(full)
+    shadow code = 0
+    if is_windows() { code = os_exec("\"" + full + "\"") } else { code = os_exec(full) }
     shadow out = ""
     probe io_read(tmp) {
         diverge Result.Ok(s) -> { out = s }
@@ -87,6 +132,7 @@ pulse sh_code(cmd: str) -> int {
 
 // True when an executable is on PATH.
 pulse have_tool(name: str) -> bool {
+    if is_windows() { return sh_code("where " + name) == 0 }
     return sh_code("command -v " + name) == 0
 }
 
@@ -118,7 +164,8 @@ pulse ensure_dir(path: str) -> void {
 
 // Absolute, normalized form of a possibly relative path.
 pulse abspath(p: str) -> str {
-    if str_starts_with(p, "/") { return path_normalize(p) }
+    if str_starts_with(p, "/") && !is_windows() { return path_normalize(p) }
+    if is_abs_path(p) { return p }
     shadow cwd = ""
     probe os_cwd() {
         diverge Result.Ok(c) -> { cwd = c }
@@ -127,10 +174,52 @@ pulse abspath(p: str) -> str {
     return path_normalize(path_join(cwd, p))
 }
 
-// Recursive delete (io has no recursive remove; rm is the same
-// category of system tool as git/make, which xforge drives).
-pulse rm_rf(path: str) -> void {
-    sh_run("rm -rf " + sh_quote(path))
+// Recursive delete. Never point at a tree containing a
+// junction/symlink that must survive; remove_link first.
+pulse rm_rf(path: str) -> int {
+    if !io_exists(path) { return 0 }
+    if is_windows() {
+        if !io_is_dir(path) { return sh_run("del /f /q " + sh_quote(win_path(path))) }
+        sh_run("attrib -r " + sh_quote(win_path(path) + "\\*") + " /s /d")
+        return sh_run("rmdir /s /q " + sh_quote(win_path(path)))
+    }
+    return sh_run("rm -rf " + sh_quote(path))
+}
+pulse link_dir(target: str, link: str) -> int {
+    if is_windows() { return sh_run("mklink /J " + sh_quote(win_path(link)) + " " + sh_quote(win_path(target))) }
+    return sh_run("ln -s " + sh_quote(target) + " " + sh_quote(link))
+}
+pulse remove_link(link: str) -> int {
+    if !io_exists(link) { return 0 }
+    if is_windows() { return sh_run("rmdir " + sh_quote(win_path(link))) }
+    shadow rc = 1
+    probe io_delete(link) { diverge Result.Ok(b) -> { rc = 0 } diverge Result.Err(e) -> { rc = 1 } }
+    return rc
+}
+// Recursive copy in pure XPhage (no cp/tar), skipping build
+// output, .git and stray compiler artifacts at the top level.
+pulse copy_tree(src: str, dst: str) -> bool {
+    ensure_dir(dst)
+    shadow ok = true
+    probe io_list_dir(src) {
+        diverge Result.Ok(names) -> {
+            shadow i = 0
+            while i < names.len() {
+                atom n = names.get(i)
+                if n != "build" && n != ".git" && n != "a.out" && n != "a.out.exe" && n != "a.out.o" && n != "a.out_gen.cpp" && n != "a.out_xil_gen.cpp" {
+                    atom sp = path_join(src, n)
+                    atom dp = path_join(dst, n)
+                    if io_is_dir(sp) { if !copy_tree(sp, dp) { ok = false } }
+                    elif io_is_file(sp) {
+                        probe io_copy(sp, dp) { diverge Result.Ok(x) -> { } diverge Result.Err(e) -> { ok = false } }
+                    }
+                }
+                i += 1
+            }
+        }
+        diverge Result.Err(e) -> { ok = false }
+    }
+    return ok
 }
 
 // ---- git ----------------------------------------------------

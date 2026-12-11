@@ -11,7 +11,8 @@
 #
 # Compiler discovery (first match wins):
 #   1. $XFORGE_XPHAGE              explicit compiler binary
-#   2. $XPHAGE_HOME/build/llvm/xphage, then build/std/xphage
+#   2. $XPHAGE_HOME/bin/xphage (release archive), then
+#      build/llvm/xphage, then build/std/xphage
 #   3. xphage on $PATH (with $XPHAGE_HOME set, for library/)
 #
 # The compiled binary is cached in ./bin/xforge inside this repo.
@@ -26,6 +27,9 @@ find_compiler() {
         echo "$XFORGE_XPHAGE"; return 0
     fi
     if [ -n "$XPHAGE_HOME" ]; then
+        if [ -f "$XPHAGE_HOME/bin/xphage" ]; then
+            echo "$XPHAGE_HOME/bin/xphage"; return 0
+        fi
         if [ -f "$XPHAGE_HOME/build/llvm/xphage" ]; then
             echo "$XPHAGE_HOME/build/llvm/xphage"; return 0
         fi
@@ -58,6 +62,9 @@ if needs_build; then
         case "$XPHAGE" in
             */build/*/xphage)
                 XPHAGE_HOME=$(dirname "$(dirname "$(dirname "$XPHAGE")")")
+                ;;
+            */bin/xphage)
+                XPHAGE_HOME=$(dirname "$(dirname "$XPHAGE")")
                 ;;
             *)
                 echo "xforge: XPHAGE_HOME is not set and cannot be derived from $XPHAGE" >&2

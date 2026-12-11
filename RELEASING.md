@@ -21,13 +21,14 @@ xforge releases follow the same changelog-first flow as the
      `[Unreleased]` is empty. The extracted changelog notes are
      passed to the release job as an artifact, so the published
      body is exactly what preflight validated.
-   - **Build** runs per platform (Linux x86_64, macOS arm64,
-     macOS x86_64), building a seed compiler from a checkout of
-     `xphage-lang/XPhage` (transpiler backend) and packaging
-     `xforge-<version>-<triple>.tar.gz` (binary + README +
-     CHANGELOG + LICENSE + BUILD-INFO). Windows is deliberately
-     not built yet: xforge has never been run there, and shipping
-     an unverified binary would be dishonest.
+   - **Build** runs per platform (Linux x86_64 + ARM64, macOS
+     arm64 + x86_64, Windows x86_64 + ARM64), downloading the
+     latest official XPhage release archive for the platform
+     (SHA256SUMS-verified via `scripts/fetch-xphage.sh`,
+     fail-loud) to build xforge, and packaging
+     `xforge-<version>-<triple>.tar.gz` (Windows: `.zip` with
+     `xforge.exe` + bundled MinGW DLLs; binary + README +
+     CHANGELOG + LICENSE + BUILD-INFO).
    - **GitHub Release** collects the archives, writes
      `SHA256SUMS`, and creates the release titled
      `xforge v<version>` with install notes, the asset list, and

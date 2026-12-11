@@ -29,8 +29,16 @@ if [ -z "${XPHAGE_HOME:-}" ]; then
     XPHAGE_HOME="$HOME/workspace/xphage_analysis/X-Phage"
 fi
 export XPHAGE_HOME
-if [ ! -x "$XPHAGE_HOME/build/llvm/xphage" ] && [ ! -x "$XPHAGE_HOME/build/std/xphage" ]; then
+if [ ! -x "$XPHAGE_HOME/bin/xphage" ] && [ ! -x "$XPHAGE_HOME/build/llvm/xphage" ] && [ ! -x "$XPHAGE_HOME/build/std/xphage" ]; then
     echo "FAIL: no seed xphage compiler under $XPHAGE_HOME (set XPHAGE_HOME)"
+    exit 1
+fi
+# Source tree installed as the real toolchain: in CI the seed is
+# the latest release archive (no Makefile), so the tree is a
+# separate checkout passed via XFORGE_E2E_TREE.
+E2E_TREE="${XFORGE_E2E_TREE:-$XPHAGE_HOME}"
+if [ ! -f "$E2E_TREE/Makefile" ]; then
+    echo "FAIL: no compiler source tree at $E2E_TREE (set XFORGE_E2E_TREE)"
     exit 1
 fi
 
@@ -86,7 +94,7 @@ expect_out "xforge version" "xforge 0.1.0" "$XFORGE" version
 
 # ---------- 2. install the real compiler tree ----------
 expect_out "install real tree as 0.1.0-dev" "installed 0.1.0-dev (build: std" \
-    "$XFORGE" install 0.1.0-dev --from "$XPHAGE_HOME" --backend std
+    "$XFORGE" install 0.1.0-dev --from "$E2E_TREE" --backend std
 check_file "toolchain metadata written" "$TC/0.1.0-dev/toolchain.toml"
 check_file "toolchain binary installed" "$TC/0.1.0-dev/bin/xphage"
 check_file "shim generated" "$SHIM"
@@ -215,7 +223,7 @@ fi
 expect_fail_out "install from a nonexistent path fails cleanly" \
     "is not a directory" "$XFORGE" install 9.9.9 --from /nonexistent/compiler-tree --backend std
 expect_fail_out "reinstalling without --force is refused" \
-    "already installed" "$XFORGE" install 0.1.0-dev --from "$XPHAGE_HOME" --backend std
+    "already installed" "$XFORGE" install 0.1.0-dev --from "$E2E_TREE" --backend std
 expect_fail_out "using a missing toolchain fails" \
     "is not installed" "$XFORGE" use 9.9.9
 expect_out "remove the last toolchain with --force" "removed 0.1.0-dev" "$XFORGE" remove 0.1.0-dev --force

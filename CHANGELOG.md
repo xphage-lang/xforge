@@ -34,6 +34,24 @@ via `$XFORGE_XPHAGE`, `$XPHAGE_HOME`, or `PATH`.
 
 ### Added
 
+- **Windows and Linux ARM64 support.** Release archives now
+  cover the same six platforms as the XPhage compiler: Linux
+  x86_64 + ARM64, macOS arm64 + x86_64, and Windows x86_64 +
+  ARM64 (`.zip` with `xforge.exe` plus its bundled MinGW
+  runtime DLLs). The shell layer is cmd.exe-aware (quoting,
+  `rmdir`/`mklink /J` junction staging, `.exe` handling,
+  drive-letter paths, `xphage.bat` shim, cmd-style `env`
+  output, PowerShell `Expand-Archive` for zip sources), and
+  tree copying is pure XPhage instead of `cp`/`tar`. On
+  Windows, installing toolchains from source needs `git` and
+  MSYS2 `make`/`g++` on `PATH`.
+- CI and the release workflow build xforge with the **latest
+  official XPhage release** for each platform
+  (checksum-verified against its `SHA256SUMS`, fail-loud)
+  instead of a from-source seed compiler; the launcher also
+  accepts the release-archive layout
+  (`$XPHAGE_HOME/bin/xphage`).
+
 - `xforge install <version> [--from <source>]` — install a
   toolchain from a local path, `file://` archive, zip, or git
   source; builds are staged and verified before being moved
@@ -51,15 +69,20 @@ via `$XFORGE_XPHAGE`, `$XPHAGE_HOME`, or `PATH`.
 
 ### Known gaps
 
-- **Source builds only.** Prebuilt release-archive downloads
-  (with the specification's SHA-256 + Ed25519 verification)
-  arrive once compiler releases exist to download; v0.1.0
-  performs no checksum or signature verification of
-  toolchains.
+- **Source builds only for toolchains.** `xforge install`
+  still builds the compiler from source; prebuilt
+  release-archive downloads (with the specification's
+  SHA-256 + Ed25519 verification) are not implemented yet,
+  and v0.1.0 performs no checksum or signature verification
+  of installed toolchains.
 - `install latest` / `install nightly`, `list --available`,
   and `update` are not implemented — they need a releases
   feed.
 - The current-toolchain marker is a pointer file, not a
   symlink.
-- Developed and tested on Linux only; Windows/macOS are not
-  yet verified.
+- Developed and tested on Linux (x86_64 + ARM64 e2e in CI);
+  macOS arm64 and Windows (x86_64 + ARM64) are smoke-tested
+  in CI (build, version/help, use/current/which/local/shim/
+  remove on Windows), not yet by the full e2e suite. A full
+  source install on Windows additionally needs MSYS2
+  `make`/`g++` and is not yet CI-proven end to end.
