@@ -1,11 +1,13 @@
 #!/bin/sh
 # ============================================================
-# xforge installer — downloads the latest xforge release
-# AND the XPhage compiler it needs at runtime.
+# xforge installer — the unified installer (rustup model):
+# downloads xforge, the XPhage compiler AND XPM.
 #
 #   curl -sSf https://raw.githubusercontent.com/xphage-lang/xforge/main/scripts/install.sh | sh
 #   sh install.sh [VERSION]              # e.g. sh install.sh 0.1.0
 #   sh install.sh --no-compiler          # tool only
+#   sh install.sh --no-xpm               # skip the XPM component
+#   sh install.sh --xpm-from-local xpm-0.1.0-...tar.gz
 #   sh install.sh --compiler-version 0.1.0
 #   sh install.sh --from-local xforge-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 #
@@ -20,7 +22,11 @@
 #   3. unless --no-compiler: installs the XPhage compiler
 #      with its official installer (latest release, checksum
 #      verified) if no default toolchain is present yet
-#   4. prints the PATH line to add.
+#   4. unless --no-xpm: installs XPM (latest release archive,
+#      SHA-256 verified) into the same bin dir; if no XPM
+#      release exists yet it warns loudly and continues --
+#      run `xforge component add xpm` once it is published
+#   5. prints the PATH line to add.
 # ============================================================
 set -eu
 
@@ -32,12 +38,20 @@ VERSION=""
 FROM_LOCAL=""
 WITH_COMPILER=1
 COMPILER_VERSION=""
+WITH_XPM=1
+XPM_FROM_LOCAL=""
+XPM_VERSION=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --from-local) [ $# -ge 2 ] || { echo "error: --from-local needs a file" >&2; exit 2; }
                       FROM_LOCAL=$2; shift 2 ;;
         --no-compiler) WITH_COMPILER=0; shift ;;
+        --no-xpm) WITH_XPM=0; shift ;;
+        --xpm-from-local) [ $# -ge 2 ] || { echo "error: --xpm-from-local needs a file" >&2; exit 2; }
+                      XPM_FROM_LOCAL=$2; shift 2 ;;
+        --xpm-version) [ $# -ge 2 ] || { echo "error: --xpm-version needs a version" >&2; exit 2; }
+                      XPM_VERSION=${2#v}; shift 2 ;;
         --compiler-version) [ $# -ge 2 ] || { echo "error: --compiler-version needs a version" >&2; exit 2; }
                       COMPILER_VERSION=${2#v}; shift 2 ;;
         -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
@@ -156,6 +170,60 @@ if [ "$WITH_COMPILER" = 1 ]; then
     fi
 fi
 
+
+# ---- XPM component (package manager, rustup's cargo) ----
+install_xpm() {
+    if [ -n "$XPM_FROM_LOCAL" ]; then
+        [ -f "$XPM_FROM_LOCAL" ] || die "no such file: $XPM_FROM_LOCAL"
+        xarchive="$TMP/$(basename "$XPM_FROM_LOCAL")"
+        cp "$XPM_FROM_LOCAL" "$xarchive"
+        xsums="$(dirname "$XPM_FROM_LOCAL")/SHA256SUMS"
+        if [ -f "$xsums" ]; then verify_sums "$xarchive" "$xsums";
+        else info "no SHA256SUMS next to the XPM archive; skipping verification (local file)"; fi
+        xversion=$(printf '%s' "$(basename "$XPM_FROM_LOCAL")" | sed -n "s/^xpm-\([0-9][^-]*\)-.*/\1/p")
+        [ -n "$xversion" ] || xversion="local"
+    else
+        xversion="$XPM_VERSION"
+        if [ -z "$xversion" ]; then
+            info "resolving latest release of xphage-lang/XPM"
+            xversion=$(resolve_latest "xphage-lang/XPM") || xversion=""
+        fi
+        if [ -z "$xversion" ]; then
+            echo "warning: no XPM release is published yet; XPM was NOT installed" >&2
+            echo "warning: once it is out, run: xforge component add xpm" >&2
+            return 0
+        fi
+        xasset="xpm-$xversion-$TRIPLE.tar.gz"
+        xbase="https://github.com/xphage-lang/XPM/releases/download/v$xversion"
+        info "downloading $xasset"
+        if ! download "$xbase/$xasset" "$TMP/$xasset"; then
+            echo "warning: could not download $xasset; XPM was NOT installed" >&2
+            echo "warning: retry later with: xforge component add xpm" >&2
+            return 0
+        fi
+        download "$xbase/SHA256SUMS" "$TMP/xpm-SHA256SUMS" \
+            || die "downloaded XPM but not its SHA256SUMS; refusing to install unverified"
+        verify_sums "$TMP/$xasset" "$TMP/xpm-SHA256SUMS"
+        xarchive="$TMP/$xasset"
+    fi
+    mkdir -p "$TMP/xpm-extract"
+    tar --no-same-owner -xzf "$xarchive" -C "$TMP/xpm-extract"
+    xfound=$(find "$TMP/xpm-extract" -maxdepth 2 -type f -name xpm | head -1)
+    [ -n "$xfound" ] || die "XPM archive does not contain the xpm binary"
+    cp "$xfound" "$INSTALL_DIR/xpm"
+    chmod +x "$INSTALL_DIR/xpm"
+    mkdir -p "$XFORGE_HOME/components"
+    printf 'name = "xpm"\nversion = "%s"\n' "$xversion" > "$XFORGE_HOME/components/xpm.toml"
+    info "xpm $xversion installed"
+}
+if [ "$WITH_XPM" = 1 ]; then
+    if [ -z "$XPM_FROM_LOCAL" ] && [ -z "$XPM_VERSION" ] && [ -x "$INSTALL_DIR/xpm" ]; then
+        info "XPM already installed (refresh with: xforge update)"
+    else
+        install_xpm
+    fi
+fi
+
 # Verify the tool runs (compiler discovery via the shim dir).
 if [ -f "$XFORGE_HOME/current" ]; then
     ver=$(tr -d ' \t\r\n' < "$XFORGE_HOME/current")
@@ -169,4 +237,4 @@ echo ""
 echo "Add the install directory to your PATH:"
 echo "  export PATH=\"$INSTALL_DIR:\$PATH\""
 echo ""
-echo "Then:  $BIN version"
+echo "Then:  $BIN version   (xphage and xpm are in the same directory)"

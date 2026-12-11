@@ -34,6 +34,23 @@ via `$XFORGE_XPHAGE`, `$XPHAGE_HOME`, or `PATH`.
 
 ### Added
 
+- **Unified installer (the rustup model).** `xforge install`
+  with no version installs the latest XPhage compiler (through
+  its official install script — never a duplicated download
+  path) **and** XPM, the package manager (latest release
+  archive, SHA-256 verified), into `~/.xphage/bin` alongside
+  xforge itself, so one PATH entry covers all three — like
+  rustup installs rustc + cargo. `xforge update` refreshes
+  compiler + XPM, and `xforge component list|add|remove xpm`
+  manages the XPM component individually (`--from <archive>`
+  for a local archive). The one-command `install.sh` /
+  `install.ps1` do the same triple install (`--no-xpm` /
+  `-NoXpm` to skip). If no XPM release exists yet, installers
+  warn loudly and continue with compiler + xforge instead of
+  failing silently. `xforge install <version> --from ...`
+  keeps its original meaning (build a labelled toolchain from
+  source).
+
 - **Windows and Linux ARM64 support.** Release archives now
   cover the same six platforms as the XPhage compiler: Linux
   x86_64 + ARM64, macOS arm64 + x86_64, and Windows x86_64 +

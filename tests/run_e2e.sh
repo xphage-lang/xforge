@@ -230,6 +230,65 @@ expect_out "remove the last toolchain with --force" "removed 0.1.0-dev" "$XFORGE
 expect_fail "current fails once the default is gone" "$XFORGE" current
 expect_out "list is empty at the end" "no toolchains installed" "$XFORGE" list
 
+
+# ---------- 11. unified installer: components + default install ----------
+# Simulated XPM release archive (XPM itself is not released yet
+# when this suite was written): a shell-script xpm with a
+# version marker, packaged exactly like a release archive,
+# with a real SHA256SUMS next to it.
+XPMFIX="$TMP/xpm-fixture/xpm-0.1.0-x86_64-unknown-linux-gnu"
+mkdir -p "$XPMFIX"
+cat > "$XPMFIX/xpm" <<'EOF'
+#!/bin/sh
+echo "xpm 0.1.0"
+EOF
+chmod +x "$XPMFIX/xpm"
+(cd "$TMP/xpm-fixture" && tar -czf xpm-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+    xpm-0.1.0-x86_64-unknown-linux-gnu \
+    && sha256sum xpm-0.1.0-x86_64-unknown-linux-gnu.tar.gz > SHA256SUMS)
+XPM_ARCHIVE="$TMP/xpm-fixture/xpm-0.1.0-x86_64-unknown-linux-gnu.tar.gz"
+
+expect_out "component list shows xpm missing" "xpm     not installed" \
+    "$XFORGE" component list
+expect_out "component add xpm from a local archive (checksum verified)" \
+    "installed component xpm 0.1.0" \
+    "$XFORGE" component add xpm --from "$XPM_ARCHIVE"
+check_file "xpm lands in the shim bin dir" "$XFORGE_HOME/bin/xpm"
+expect_out "installed xpm runs" "xpm 0.1.0" "$XFORGE_HOME/bin/xpm" version
+expect_out "component list shows xpm 0.1.0" "xpm     0.1.0" \
+    "$XFORGE" component list
+expect_fail_out "unknown component is refused" "unknown component" \
+    "$XFORGE" component add nope
+
+# Fake official compiler installer: mimics the real one's
+# layout contract (toolchains/<v>/bin/xphage + current pointer)
+# without any network. xforge must run it via
+# $XFORGE_COMPILER_INSTALLER instead of duplicating downloads.
+cat > "$TMP/fake-xphage-install.sh" <<'EOF'
+#!/bin/sh
+set -eu
+mkdir -p "$XFORGE_HOME/toolchains/0.1.0/bin" "$XFORGE_HOME/toolchains/0.1.0/src" "$XFORGE_HOME/bin"
+printf '#!/bin/sh\necho "X-Phage Language v0.1.0"\n' > "$XFORGE_HOME/toolchains/0.1.0/bin/xphage"
+chmod +x "$XFORGE_HOME/toolchains/0.1.0/bin/xphage"
+printf '0.1.0\n' > "$XFORGE_HOME/current"
+echo "fake official installer: done"
+EOF
+expect_out "xforge install (no version) = compiler + XPM unified" \
+    "done -- xphage and xpm" \
+    env XFORGE_COMPILER_INSTALLER="$TMP/fake-xphage-install.sh" \
+    "$XFORGE" install --xpm-from "$XPM_ARCHIVE"
+expect_out "unified install set the current toolchain" "0.1.0" "$XFORGE" current
+expect_out "update refreshes compiler + XPM" "update complete" \
+    env XFORGE_COMPILER_INSTALLER="$TMP/fake-xphage-install.sh" \
+    "$XFORGE" update --xpm-from "$XPM_ARCHIVE"
+expect_out "component remove xpm" "removed component xpm" \
+    "$XFORGE" component remove xpm
+expect_fail_out "removing xpm twice fails cleanly" "is not installed" \
+    "$XFORGE" component remove xpm
+expect_out "install --no-xpm skips the component" "skipping XPM" \
+    env XFORGE_COMPILER_INSTALLER="$TMP/fake-xphage-install.sh" \
+    "$XFORGE" install --no-xpm
+
 # ---------- summary ----------
 echo "----------------------------------------"
 echo "xforge e2e: $PASSN passed, $FAILN failed"

@@ -12,8 +12,14 @@
 // doctor. (`use` is accepted as an alias for `default`, and
 // `remove` for `uninstall`.)
 //
+// Unified installer (rustup model): `xforge install` with no
+// version installs the compiler via its OFFICIAL install
+// script plus the XPM component (latest release, checksum
+// verified); `xforge update` refreshes both;
+// `xforge component list|add|remove xpm` manages components.
+//
 // Substitutions forced by what exists today (see README):
-//   * Install still BUILDS FROM SOURCE: a local tree path,
+//   * `install <version>` still BUILDS FROM SOURCE: a local tree path,
 //     a file:// path,
 //     a .zip of a tree, or a git remote (default
 //     https://github.com/xphage-lang/XPhage, checked out at
@@ -312,6 +318,12 @@ pulse write_shims() -> void {
     if is_windows() {
         write_file(shim_path(), shim_bat_text())
         return
+    }
+    atom xv = xpm_installed_version()
+    if xv != "" {
+        beam f"[ok]   component xpm {xv} installed: {xpm_bin()}"
+    } else {
+        beam "[warn] component xpm is not installed (xforge component add xpm)"
     }
     atom shim = shim_path()
     write_file(shim, shim_text())
@@ -780,6 +792,12 @@ pulse cmd_doctor() -> void {
             smoke_cleanup(smoke)
         }
     }
+    atom xv = xpm_installed_version()
+    if xv != "" {
+        beam f"[ok]   component xpm {xv} installed: {xpm_bin()}"
+    } else {
+        beam "[warn] component xpm is not installed (xforge component add xpm)"
+    }
     atom shim = shim_path()
     chkw(io_is_file(shim), f"shim exists: {shim}")
     atom path = env_or("PATH", "")
@@ -799,11 +817,398 @@ pulse cmd_doctor() -> void {
     beam "doctor: all checks passed"
 }
 
+// ---------- components (unified installer) -------------------
+//
+// rustup model: `xforge install` (no version) installs the
+// default toolchain AND the default components -- today the
+// XPhage compiler (via its OFFICIAL install script, never a
+// duplicated download path) plus XPM (latest release archive,
+// SHA-256 verified against its SHA256SUMS), both landing in
+// $XFORGE_HOME/bin so one PATH entry covers xphage/xpm/xforge.
+// `xforge component list|add|remove xpm` manages components
+// individually; `xforge update` refreshes compiler + XPM.
+// `xforge install <version> --from ...` keeps its original
+// meaning: build a labelled toolchain from source.
+
+pulse target_triple() -> str {
+    shadow arch = os_arch()
+    if arch == "arm64" || arch == "aarch64" { arch = "aarch64" }
+    elif arch == "amd64" { arch = "x86_64" }
+    atom plat = os_platform()
+    if plat == "linux" { return arch + "-unknown-linux-gnu" }
+    if plat == "macos" { return arch + "-apple-darwin" }
+    if plat == "windows" {
+        if arch == "aarch64" { return "aarch64-pc-windows-gnullvm" }
+        return "x86_64-pc-windows-gnu"
+    }
+    die(f"unsupported platform '{plat}/{arch}' for component downloads")
+    return ""
+}
+
+pulse xpm_bin() -> str {
+    return path_join(shim_dir(), "xpm" + exe_suffix())
+}
+
+pulse component_meta_path(name: str) -> str {
+    return path_join(path_join(forge_home(), "components"), name + ".toml")
+}
+
+pulse xpm_installed_version() -> str {
+    if !io_is_file(xpm_bin()) { return "" }
+    atom v = meta_get(read_file_or(component_meta_path("xpm"), ""), "version")
+    if v == "" { return "unknown" }
+    return v
+}
+
+// Download url -> dest. curl everywhere (curl.exe ships with
+// Windows), wget as POSIX fallback. Returns success.
+pulse download_file(url: str, dest: str) -> bool {
+    if have_tool("curl") {
+        return sh_run("curl -sSfL " + sh_quote(url) + " -o " + sh_quote(dest)) == 0
+    }
+    if !is_windows() && have_tool("wget") {
+        return sh_run("wget -qO " + sh_quote(dest) + " " + sh_quote(url)) == 0
+    }
+    if is_windows() {
+        return sh_run("powershell -NoProfile -Command \"Invoke-WebRequest -Uri '" + url + "' -OutFile '" + win_path(dest) + "'\"") == 0
+    }
+    warn("need curl or wget to download components")
+    return false
+}
+
+pulse sha256_file(path: str) -> str {
+    shadow out = ""
+    if is_windows() {
+        out = sh_out("powershell -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 -LiteralPath '" + str_replace(win_path(path), "'", "''") + "').Hash\"")
+    } elif have_tool("sha256sum") {
+        out = sh_out("sha256sum " + sh_quote(path))
+    } elif have_tool("shasum") {
+        out = sh_out("shasum -a 256 " + sh_quote(path))
+    } else {
+        die("no sha256sum/shasum available to verify the download")
+    }
+    atom parts = str_split(out, " ")
+    if parts.len() == 0 { return "" }
+    return str_lower(str_trim(parts.get(0)))
+}
+
+// Mandatory verification against a SHA256SUMS file: a missing
+// entry or a mismatch is a hard failure, never a warning.
+pulse verify_sums(archive: str, sums: str) -> void {
+    atom content = read_file_or(sums, "")
+    if content == "" { die(f"cannot read {sums}") }
+    shadow base = archive
+    atom idx = last_sep(archive)
+    if idx >= 0 { base = str_slice_from(archive, idx + 1) }
+    atom lines = str_split_lines(content)
+    shadow expected = ""
+    shadow i = 0
+    while i < lines.len() {
+        atom parts = str_split(str_trim(lines.get(i)), " ")
+        shadow j = 0
+        shadow first = ""
+        while j < parts.len() {
+            atom p = str_trim(parts.get(j))
+            if p != "" {
+                if first == "" { first = p }
+                if p == base || p == "*" + base { expected = first }
+            }
+            j += 1
+        }
+        i += 1
+    }
+    if expected == "" { die(f"{base} is not listed in SHA256SUMS; refusing to install") }
+    atom actual = sha256_file(archive)
+    if actual != str_lower(expected) {
+        die(f"SHA-256 mismatch for {base}; refusing to install")
+    }
+    beam "xforge: checksum verified"
+}
+
+// Latest release version of a GitHub repo, "" when none is
+// published (or the network is unreachable).
+pulse resolve_latest(repo: str) -> str {
+    if !have_tool("curl") { return "" }
+    atom r = sh_cap("curl -sSL -o /dev/null -w %{url_effective} " + sh_quote("https://github.com/" + repo + "/releases/latest"))
+    if r.code != 0 { return "" }
+    atom url = str_trim(r.out)
+    atom marker = "/tag/v"
+    atom at = str_find(url, marker)
+    if at < 0 {
+        atom at2 = str_find(url, "/tag/")
+        if at2 < 0 { return "" }
+        return str_trim(str_slice_from(url, at2 + 5))
+    }
+    return str_trim(str_slice_from(url, at + str_len(marker)))
+}
+
+// Install/refresh the XPM component. Returns 0 on success, 1
+// when no release is available yet (caller decides how loud
+// that is); checksum/extraction failures die immediately.
+pulse install_xpm(from_local: str, version_req: str) -> int {
+    ensure_dir(shim_dir())
+    atom tmp = path_join(io_temp_dir(), f"xforge-xpm-{os_pid()}")
+    rm_rf(tmp)
+    ensure_dir(tmp)
+    shadow archive = ""
+    shadow version = version_req
+    shadow source = ""
+    if from_local != "" {
+        atom local = abspath(from_local)
+        if !io_is_file(local) { die(f"XPM archive not found: {local}") }
+        archive = local
+        source = local
+        atom sums = path_join(dir_name(local), "SHA256SUMS")
+        if io_is_file(sums) {
+            verify_sums(archive, sums)
+        } else {
+            warn("no SHA256SUMS next to the local XPM archive; skipping verification (local file)")
+        }
+        if version == "" {
+            shadow base = local
+            atom idx = last_sep(local)
+            if idx >= 0 { base = str_slice_from(local, idx + 1) }
+            if str_starts_with(base, "xpm-") {
+                atom rest = str_slice_from(base, 4)
+                atom dash = str_find(rest, "-")
+                if dash > 0 { version = str_slice_to(rest, dash) }
+            }
+            if version == "" { version = "local" }
+        }
+    } else {
+        if version == "" {
+            beam "xforge: resolving the latest XPM release ..."
+            version = resolve_latest("xphage-lang/XPM")
+        }
+        if version == "" {
+            warn("no XPM release is published yet (or GitHub is unreachable); XPM was NOT installed")
+            warn("once it is out, run: xforge component add xpm")
+            rm_rf(tmp)
+            return 1
+        }
+        if str_starts_with(version, "v") { version = str_slice_from(version, 1) }
+        shadow ext = ".tar.gz"
+        if is_windows() { ext = ".zip" }
+        atom asset = f"xpm-{version}-{target_triple()}{ext}"
+        atom base_url = f"https://github.com/xphage-lang/XPM/releases/download/v{version}"
+        archive = path_join(tmp, asset)
+        source = base_url + "/" + asset
+        beam f"xforge: downloading {asset} ..."
+        if !download_file(source, archive) {
+            warn(f"could not download {asset}; XPM was NOT installed")
+            rm_rf(tmp)
+            return 1
+        }
+        atom sums = path_join(tmp, "SHA256SUMS")
+        if !download_file(base_url + "/SHA256SUMS", sums) {
+            die("downloaded the XPM archive but not its SHA256SUMS; refusing to install unverified")
+        }
+        verify_sums(archive, sums)
+    }
+    atom extract = path_join(tmp, "extract")
+    ensure_dir(extract)
+    shadow ok = false
+    if str_ends_with(archive, ".zip") {
+        if is_windows() {
+            ok = sh_run("powershell -NoProfile -Command \"Expand-Archive -LiteralPath '" + str_replace(win_path(archive), "'", "''") + "' -DestinationPath '" + str_replace(win_path(extract), "'", "''") + "' -Force\"") == 0
+        } else {
+            ok = sh_run("unzip -q " + sh_quote(archive) + " -d " + sh_quote(extract)) == 0
+        }
+    } else {
+        ok = sh_run("tar --no-same-owner -xzf " + sh_quote(archive) + " -C " + sh_quote(extract)) == 0
+    }
+    if !ok { die(f"failed to extract the XPM archive {archive}") }
+    // Binary at the archive root or in a single top-level dir.
+    shadow found_dir = ""
+    if io_is_file(path_join(extract, "xpm" + exe_suffix())) {
+        found_dir = extract
+    } else {
+        probe io_list_dir(extract) {
+            diverge Result.Ok(names) -> {
+                shadow i = 0
+                while i < names.len() {
+                    atom cand = path_join(extract, names.get(i))
+                    if io_is_dir(cand) && io_is_file(path_join(cand, "xpm" + exe_suffix())) {
+                        found_dir = cand
+                    }
+                    i += 1
+                }
+            }
+            diverge Result.Err(e) -> { }
+        }
+    }
+    if found_dir == "" { die("the XPM archive does not contain the xpm binary") }
+    probe io_copy(path_join(found_dir, "xpm" + exe_suffix()), xpm_bin()) {
+        diverge Result.Ok(n) -> { }
+        diverge Result.Err(e) -> { die(f"cannot install xpm: {e.message}") }
+    }
+    if !is_windows() { sh_run("chmod +x " + sh_quote(xpm_bin())) }
+    // Bundled runtime DLLs (Windows) stay next to the exe.
+    probe io_list_dir(found_dir) {
+        diverge Result.Ok(names) -> {
+            shadow i = 0
+            while i < names.len() {
+                atom n = names.get(i)
+                if str_ends_with(n, ".dll") {
+                    probe io_copy(path_join(found_dir, n), path_join(shim_dir(), n)) {
+                        diverge Result.Ok(x) -> { }
+                        diverge Result.Err(e) -> { warn(f"could not copy bundled {n}: {e.message}") }
+                    }
+                }
+                i += 1
+            }
+        }
+        diverge Result.Err(e) -> { }
+    }
+    ensure_dir(path_join(forge_home(), "components"))
+    shadow meta = "# Installed by xforge as a component.\n"
+    meta = meta + "name = \"xpm\"\n"
+    meta = meta + "version = \"" + meta_escape(version) + "\"\n"
+    meta = meta + "source = \"" + meta_escape(source) + "\"\n"
+    meta = meta + "installed = \"" + os_date() + " " + os_time() + "\"\n"
+    write_file(component_meta_path("xpm"), meta)
+    rm_rf(tmp)
+    beam f"installed component xpm {version} ({xpm_bin()})"
+    return 0
+}
+
+pulse remove_xpm() -> void {
+    if !io_is_file(xpm_bin()) { die("component 'xpm' is not installed") }
+    probe io_delete(xpm_bin()) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { die(f"cannot remove {xpm_bin()}: {e.message}") }
+    }
+    probe io_delete(component_meta_path("xpm")) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { }
+    }
+    beam "removed component xpm"
+}
+
+pulse cmd_component(positional: ref Vec<str>, from: str) -> void {
+    shadow action = "list"
+    if positional.len() > 0 { action = positional.get(0) }
+    if action == "list" {
+        atom cur = current_version()
+        if cur != "" && is_installed(cur) {
+            beam f"xphage  {cur}  (compiler, current toolchain)"
+        } else {
+            beam "xphage  not installed  (compiler; run: xforge install)"
+        }
+        atom xv = xpm_installed_version()
+        if xv != "" {
+            beam f"xpm     {xv}  (package manager)"
+        } else {
+            beam "xpm     not installed  (package manager; run: xforge component add xpm)"
+        }
+        return
+    }
+    if positional.len() < 2 { die(f"usage: xforge component {action} xpm") }
+    atom name = positional.get(1)
+    if name != "xpm" {
+        die(f"unknown component '{name}' (known components: xpm; the compiler is managed with xforge install/use)")
+    }
+    if action == "add" {
+        if install_xpm(from, "") != 0 { os_exit(1) }
+    } elif action == "remove" {
+        remove_xpm()
+    } else {
+        die(f"unknown component action '{action}' (expected list, add or remove)")
+    }
+}
+
+// Install the compiler through its OFFICIAL install script
+// (downloaded from xphage-lang/XPhage, or $XFORGE_COMPILER_INSTALLER
+// for offline/testing use) -- xforge never duplicates the
+// compiler download/checksum/layout logic.
+pulse install_compiler_official(version_req: str, force: bool) -> void {
+    atom cur = current_version()
+    if !force && cur != "" && is_installed(cur) {
+        beam f"xforge: XPhage compiler already installed (current: {cur})"
+        return
+    }
+    shadow script = env_or("XFORGE_COMPILER_INSTALLER", "")
+    shadow downloaded = ""
+    if script == "" {
+        shadow name = "install.sh"
+        if is_windows() { name = "install.ps1" }
+        downloaded = path_join(io_temp_dir(), f"xforge-xphage-{name}")
+        beam "xforge: installing the XPhage compiler (official installer) ..."
+        if !download_file("https://raw.githubusercontent.com/xphage-lang/XPhage/main/scripts/" + name, downloaded) {
+            die("could not download the official XPhage installer")
+        }
+        script = downloaded
+    } else {
+        beam "xforge: installing the XPhage compiler (installer: " + script + ") ..."
+    }
+    shadow rc = 1
+    if is_windows() {
+        shadow cmd = "set \"XFORGE_HOME=" + win_path(forge_home()) + "\" && powershell -NoProfile -ExecutionPolicy Bypass -File " + sh_quote(win_path(script))
+        if version_req != "" { cmd = cmd + " -Version " + version_req }
+        rc = sh_run(cmd)
+    } else {
+        shadow cmd = "XFORGE_HOME=" + sh_quote(forge_home()) + " sh " + sh_quote(script)
+        if version_req != "" { cmd = cmd + " " + sh_quote(version_req) }
+        rc = sh_run(cmd)
+    }
+    if downloaded != "" {
+        probe io_delete(downloaded) {
+            diverge Result.Ok(b) -> { }
+            diverge Result.Err(e) -> { }
+        }
+    }
+    if rc != 0 { die("the official XPhage installer failed (see its output above)") }
+    atom now = current_version()
+    if now == "" || !is_installed(now) {
+        die("the official installer finished but no current toolchain is present; check its output above")
+    }
+    beam f"xforge: compiler ready (current toolchain: {now})"
+}
+
+// `xforge install` with no version: the unified default --
+// compiler + XPM, like rustup installs rustc + cargo.
+pulse cmd_install_default(compiler_version: str, xpm_from: str, no_xpm: bool, force: bool) -> void {
+    install_compiler_official(compiler_version, force)
+    shadow xpm_ok = true
+    if no_xpm {
+        beam "xforge: skipping XPM (--no-xpm)"
+    } elif xpm_from == "" && !force && xpm_installed_version() != "" {
+        beam f"xforge: XPM already installed ({xpm_installed_version()}); refresh with: xforge update"
+    } else {
+        xpm_ok = install_xpm(xpm_from, "") == 0
+    }
+    write_shims()
+    beam ""
+    if xpm_ok {
+        beam "xforge: done -- xphage and xpm are in " + shim_dir()
+    } else {
+        beam "xforge: compiler installed; XPM is pending (see the warning above)"
+    }
+    beam "put that directory on your PATH once:  eval \"$(xforge env)\""
+}
+
+pulse cmd_update(xpm_from: str) -> void {
+    beam "xforge: updating the XPhage compiler to the latest release ..."
+    install_compiler_official("", true)
+    beam "xforge: updating XPM to the latest release ..."
+    if install_xpm(xpm_from, "") != 0 {
+        die("compiler updated, but XPM could not be updated (see the warning above)")
+    }
+    write_shims()
+    beam "xforge: update complete (xforge itself updates via its install script)"
+}
+
 // ---------- usage / main -------------------------------------
 
 pulse usage_text() -> str {
     shadow t = "xforge 0.1.0 -- the XPhage toolchain installer and version manager\n\n"
     t = t + "Usage:\n"
+    t = t + "  xforge install [--no-xpm] [--force]   unified default install (rustup model):\n"
+    t = t + "                         latest XPhage compiler via its official installer\n"
+    t = t + "                         PLUS the XPM package manager, into ~/.xphage/bin\n"
+    t = t + "  xforge update          update compiler + XPM to their latest releases\n"
+    t = t + "  xforge component list|add|remove xpm\n"
+    t = t + "                         manage components (xpm; --from <archive> for local)\n"
     t = t + "  xforge install <version> [--from <source>] [--backend=auto|llvm|std] [--force]\n"
     t = t + "                         install a toolchain version, building from source\n"
     t = t + "                         <source>: a local compiler tree, a file:// path,\n"
@@ -845,6 +1250,9 @@ pulse main() {
     shadow from = ""
     shadow backend = ""
     shadow force = false
+    shadow no_xpm = false
+    shadow xpm_from = ""
+    shadow compiler_version = ""
     atom positional: Vec<str> = spawn Vec<str> { }
     shadow i = 2
     while i < args.len() {
@@ -862,13 +1270,32 @@ pulse main() {
             i += 1
         } elif a == "--force" {
             force = true
+        } elif a == "--no-xpm" {
+            no_xpm = true
+        } elif str_starts_with(a, "--xpm-from=") {
+            xpm_from = str_slice_from(a, 11)
+        } elif a == "--xpm-from" && i < args.len() {
+            xpm_from = args.get(i)
+            i += 1
+        } elif str_starts_with(a, "--compiler-version=") {
+            compiler_version = str_slice_from(a, 19)
+        } elif a == "--compiler-version" && i < args.len() {
+            compiler_version = args.get(i)
+            i += 1
         } else {
             positional.push(a)
         }
     }
     if cmd == "install" {
-        if positional.len() < 1 { die("usage: xforge install <version> [--from <source>]") }
-        cmd_install(positional.get(0), from, backend, force)
+        if positional.len() < 1 || positional.get(0) == "stable" || positional.get(0) == "default" {
+            cmd_install_default(compiler_version, xpm_from, no_xpm, force)
+        } else {
+            cmd_install(positional.get(0), from, backend, force)
+        }
+    } elif cmd == "update" {
+        cmd_update(xpm_from)
+    } elif cmd == "component" {
+        cmd_component(positional, from)
     } elif cmd == "list" {
         cmd_list()
     } elif cmd == "use" || cmd == "default" {

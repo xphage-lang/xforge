@@ -1,9 +1,10 @@
 # ============================================================
-# xforge installer for Windows — downloads the latest
-# xforge release AND the XPhage compiler it needs.
+# xforge installer for Windows — the unified installer
+# (rustup model): xforge + XPhage compiler + XPM.
 #
 #   irm https://raw.githubusercontent.com/xphage-lang/xforge/main/scripts/install.ps1 | iex
-#   .\install.ps1 [-Version 0.1.0] [-NoCompiler]
+#   .\install.ps1 [-Version 0.1.0] [-NoCompiler] [-NoXpm]
+#   .\install.ps1 -XpmFromLocal xpm-0.1.0-...zip
 #   .\install.ps1 -FromLocal xforge-0.1.0-x86_64-pc-windows-gnu.zip
 #
 # Detects arch (x86_64/ARM64), downloads the matching .zip +
@@ -20,7 +21,10 @@ param(
     [string]$Version = "",
     [string]$FromLocal = "",
     [string]$CompilerVersion = "",
-    [switch]$NoCompiler
+    [string]$XpmFromLocal = "",
+    [string]$XpmVersion = "",
+    [switch]$NoCompiler,
+    [switch]$NoXpm
 )
 $ErrorActionPreference = "Stop"
 
@@ -110,6 +114,79 @@ try {
             Invoke-WebRequest -Uri "https://raw.githubusercontent.com/xphage-lang/XPhage/main/scripts/install.ps1" -OutFile $installer
             if ($CompilerVersion) { & $installer -Version $CompilerVersion }
             else { & $installer }
+        }
+    }
+
+
+    # ---- XPM component (package manager, rustup's cargo) ----
+    if (-not $NoXpm) {
+        if (-not $XpmFromLocal -and -not $XpmVersion -and
+            (Test-Path (Join-Path $InstallDir "xpm.exe"))) {
+            Info "XPM already installed (refresh with: xforge update)"
+        } else {
+            $xversion = $XpmVersion -replace '^v', ''
+            $xarchive = $null
+            if ($XpmFromLocal) {
+                if (-not (Test-Path $XpmFromLocal)) { Die "no such file: $XpmFromLocal" }
+                $xarchive = Join-Path $Tmp (Split-Path -Leaf $XpmFromLocal)
+                Copy-Item $XpmFromLocal $xarchive
+                $xsums = Join-Path (Split-Path -Parent (Resolve-Path $XpmFromLocal)) "SHA256SUMS"
+                if (Test-Path $xsums) {
+                    $xname = Split-Path -Leaf $XpmFromLocal
+                    $xline = Get-Content $xsums | Where-Object { $_ -match "\s\*?$([regex]::Escape($xname))$" } | Select-Object -First 1
+                    if (-not $xline) { Die "$xname not listed in $xsums" }
+                    $xexpected = ($xline -split '\s+')[0].ToLower()
+                    $xactual = (Get-FileHash -Algorithm SHA256 $xarchive).Hash.ToLower()
+                    if ($xactual -ne $xexpected) { Die "SHA-256 mismatch for $XpmFromLocal" }
+                    Info "checksum verified"
+                } else {
+                    Info "no SHA256SUMS next to the XPM archive; skipping verification (local file)"
+                }
+                if (-not $xversion -and (Split-Path -Leaf $XpmFromLocal) -match "^xpm-([0-9][^-]*)-") {
+                    $xversion = $Matches[1]
+                }
+                if (-not $xversion) { $xversion = "local" }
+            } else {
+                if (-not $xversion) {
+                    Info "resolving latest release of xphage-lang/XPM"
+                    try {
+                        $xrel = Invoke-RestMethod -Uri "https://api.github.com/repos/xphage-lang/XPM/releases/latest" `
+                            -Headers @{ Accept = "application/vnd.github+json" }
+                        $xversion = $xrel.tag_name -replace '^v', ''
+                    } catch { $xversion = "" }
+                }
+                if (-not $xversion) {
+                    Write-Host "warning: no XPM release is published yet; XPM was NOT installed" -ForegroundColor Yellow
+                    Write-Host "warning: once it is out, run: xforge component add xpm" -ForegroundColor Yellow
+                } else {
+                    $xasset = "xpm-$xversion-$Triple.zip"
+                    $xbase = "https://github.com/xphage-lang/XPM/releases/download/v$xversion"
+                    Info "downloading $xasset"
+                    $xarchive = Join-Path $Tmp $xasset
+                    Invoke-WebRequest -Uri "$xbase/$xasset" -OutFile $xarchive
+                    Invoke-WebRequest -Uri "$xbase/SHA256SUMS" -OutFile (Join-Path $Tmp "xpm-SHA256SUMS")
+                    $xline = Get-Content (Join-Path $Tmp "xpm-SHA256SUMS") |
+                        Where-Object { $_ -match "\s\*?$([regex]::Escape($xasset))$" } | Select-Object -First 1
+                    if (-not $xline) { Die "$xasset not listed in SHA256SUMS" }
+                    $xexpected = ($xline -split '\s+')[0].ToLower()
+                    $xactual = (Get-FileHash -Algorithm SHA256 $xarchive).Hash.ToLower()
+                    if ($xactual -ne $xexpected) { Die "SHA-256 mismatch for $xasset" }
+                    Info "checksum verified"
+                }
+            }
+            if ($xarchive) {
+                $xextract = Join-Path $Tmp "xpm-extract"
+                Expand-Archive -Path $xarchive -DestinationPath $xextract
+                $xexe = Get-ChildItem $xextract -Recurse -Filter "xpm.exe" | Select-Object -First 1
+                if (-not $xexe) { Die "XPM archive does not contain xpm.exe" }
+                Copy-Item $xexe.FullName (Join-Path $InstallDir "xpm.exe")
+                Get-ChildItem (Join-Path $xexe.DirectoryName "*.dll") -ErrorAction SilentlyContinue |
+                    ForEach-Object { Copy-Item $_.FullName (Join-Path $InstallDir $_.Name) }
+                $compDir = Join-Path $XforgeHome "components"
+                New-Item -ItemType Directory -Force -Path $compDir | Out-Null
+                "name = `"xpm`"`nversion = `"$xversion`"" | Set-Content (Join-Path $compDir "xpm.toml")
+                Info "xpm $xversion installed"
+            }
         }
     }
 

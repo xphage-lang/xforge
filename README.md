@@ -65,7 +65,8 @@ source, which is currently the only way to obtain it at all.
 
 ## Install / build
 
-One command installs xforge **and** the XPhage compiler it needs
+One command is the **unified installer** (the rustup model):
+xforge, the XPhage compiler **and** XPM, the package manager
 (latest official releases, SHA-256 verified):
 
 ```sh
@@ -78,9 +79,14 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/xphage-lang/xforge/main/scripts/install.ps1 | iex
 ```
 
-Both install into `~/.xphage/bin` (one PATH entry covers `xphage`,
-`xpm` and `xforge`); pass `--no-compiler` / `-NoCompiler` for the
-tool only.
+All three install into `~/.xphage/bin` (one PATH entry covers
+`xphage`, `xpm` and `xforge`); pass `--no-compiler` /
+`-NoCompiler` for the tool only, or `--no-xpm` / `-NoXpm` to
+skip the package manager. The compiler is installed through its
+official installer — xforge never duplicates that download
+logic. If no XPM release exists yet, the installer warns loudly
+and continues with compiler + xforge; run
+`xforge component add xpm` once it is published.
 
 
 Release archives cover Linux x86_64 + ARM64, macOS arm64 +
@@ -110,6 +116,9 @@ Seed compiler discovery, first match wins:
 ## Usage
 
 ```sh
+xforge install                   # unified default: compiler + XPM (rustup model)
+xforge update                    # update compiler + XPM to latest releases
+xforge component list|add|remove xpm   # manage components
 xforge install <version> [--from <source>] [--backend=auto|llvm|std] [--force]
 xforge list                       # installed toolchains (* = current)
 xforge use <version>              # set the global default (alias: default)
