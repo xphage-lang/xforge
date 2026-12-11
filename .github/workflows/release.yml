@@ -130,9 +130,20 @@ jobs:
           XPHAGE_HOME: ${{ github.workspace }}/xphage-home
         run: |
           version="${{ needs.preflight.outputs.version }}"
-          chmod +x ./xforge
-          sh sh ./xforge version
+          # Launcher may arrive without its exec bit (zip
+          # upload); invoke via sh explicitly, as CI does.
+          chmod +x ./xforge scripts/fetch-xphage.sh scripts/install.sh || true
+          if ! sh ./xforge version; then
+            echo "::error::xforge launcher build/version failed on ${{ matrix.triple }} (see log above)"
+            ls -la bin/ .build/ 2>/dev/null || true
+            exit 1
+          fi
           sh ./xforge help > /dev/null
+          if [ ! -x bin/xforge ]; then
+            echo "::error::launcher produced no executable bin/xforge on ${{ matrix.triple }}"
+            ls -la bin/ || true
+            exit 1
+          fi
           stage="xforge-$version-${{ matrix.triple }}"
           mkdir -p "$stage"
           cp "bin/xforge" "$stage/xforge"
