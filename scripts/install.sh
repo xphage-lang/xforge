@@ -66,6 +66,12 @@ die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 detect_triple() {
     os=$(uname -s); arch=$(uname -m)
+    if [ -n "${TERMUX_VERSION:-}" ] || [ "$(uname -o 2>/dev/null)" = "Android" ]; then
+        die "Android/Termux: no prebuilt archive yet -- build from source (see the README); the compiler's Android support is CI-proven, release archives are not published for it yet"
+    fi
+    if [ "$os" = "Darwin" ] && { [ "$arch" = "x86_64" ] || [ "$arch" = "amd64" ]; }; then
+        die "macOS x86_64 (Intel) is no longer supported: GitHub/Apple have retired the Intel Mac runners and the extra build cost is not sustainable for a solo project -- macOS arm64 (Apple Silicon) archives are published; Intel Macs can build from source"
+    fi
     case "$arch" in
         x86_64|amd64) arch=x86_64 ;;
         arm64|aarch64) arch=aarch64 ;;
