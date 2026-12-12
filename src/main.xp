@@ -590,6 +590,11 @@ pulse cmd_install(version: str, from: str, backend_flag: str, force: bool) -> vo
     verify_toolchain(staging, kind)
     shadow backends = "transpiler,xil"
     if kind == "llvm" { backends = "transpiler,llvm,xil" }
+    // XIL native codegen (x86_64 ELF, no C++ compiler in the
+    // loop) ships with current compilers on Linux x86_64.
+    if os_platform() == "linux" && (os_arch() == "x86_64" || os_arch() == "amd64") {
+        backends = backends + ",xil-native"
+    }
     atom meta = spawn TcMeta {
         version: version,
         source: source,
@@ -753,6 +758,13 @@ pulse chkw(ok: bool, label: str) -> void {
 pulse cmd_doctor() -> void {
     shadow fails = 0
     beam f"xforge home: {forge_home()}"
+    beam f"[info] host: {os_platform()}/{os_arch()}"
+    if env_or("TERMUX_VERSION", "") != "" || env_or("ANDROID_ROOT", "") != "" {
+        beam "[warn] Android/Termux detected: no prebuilt archives yet -- source builds only (compiler Android support is CI-proven)"
+    }
+    if os_platform() == "macos" && (os_arch() == "x86_64" || os_arch() == "amd64") {
+        beam "[warn] macOS x86_64 (Intel) is no longer supported (runners retired); Apple Silicon archives only -- source builds still work"
+    }
     fails += chk(have_tool("git"), "git is on PATH")
     fails += chk(have_tool("make") || (is_windows() && have_tool("mingw32-make")), "make is on PATH (Windows: MSYS2 make/mingw32-make)")
     fails += chk(have_tool("g++") || have_tool("cc") || have_tool("c++"), "a C++ compiler is on PATH (needed to build toolchains)")
@@ -789,6 +801,18 @@ pulse cmd_doctor() -> void {
             write_file(path_join(smoke, "hello.xp"), "pulse main() {\n    beam \"xforge-smoke-ok\"\n}\n")
             atom run = run_hello(bin, tc_src(cur), smoke, "")
             fails += chk(run.code == 0 && str_contains(run.out, "xforge-smoke-ok"), "the current binary compiles and runs a hello-world program")
+            // XIL native backend awareness: current compilers
+            // emit x86_64 ELF directly (--backend=xil-native,
+            // Linux x86_64). Older toolchains lack it -- that is
+            // information, not a doctor failure.
+            if os_platform() == "linux" && (os_arch() == "x86_64" || os_arch() == "amd64") {
+                atom nrun = run_hello(bin, tc_src(cur), smoke, " --backend=xil-native")
+                if nrun.code == 0 && str_contains(nrun.out, "xforge-smoke-ok") {
+                    beam "[ok]   XIL native backend (--backend=xil-native) compiles and runs"
+                } else {
+                    beam "[info] XIL native backend not available in this toolchain (older compiler, or native codegen not built)"
+                }
+            }
             smoke_cleanup(smoke)
         }
     }
@@ -835,8 +859,16 @@ pulse target_triple() -> str {
     if arch == "arm64" || arch == "aarch64" { arch = "aarch64" }
     elif arch == "amd64" { arch = "x86_64" }
     atom plat = os_platform()
+    if env_or("TERMUX_VERSION", "") != "" || env_or("ANDROID_ROOT", "") != "" {
+        die("Android/Termux: no prebuilt component archives yet -- build the compiler and XPM from source; Android compiler support is CI-proven, release archives are not published for it yet")
+    }
     if plat == "linux" { return arch + "-unknown-linux-gnu" }
-    if plat == "macos" { return arch + "-apple-darwin" }
+    if plat == "macos" {
+        if arch == "x86_64" {
+            die("macOS x86_64 (Intel) is no longer supported: the Intel Mac runners are retired and the extra build cost is not sustainable -- macOS arm64 (Apple Silicon) archives are published; Intel Macs can build from source")
+        }
+        return arch + "-apple-darwin"
+    }
     if plat == "windows" {
         if arch == "aarch64" { return "aarch64-pc-windows-gnullvm" }
         return "x86_64-pc-windows-gnu"
