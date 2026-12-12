@@ -89,8 +89,11 @@ and continues with compiler + xforge; run
 `xforge component add xpm` once it is published.
 
 
-Release archives cover Linux x86_64 + ARM64, macOS arm64 +
-x86_64, and Windows x86_64 + ARM64 (`.zip` with `xforge.exe`
+Release archives cover Linux x86_64 + ARM64, macOS arm64
+(Apple Silicon only -- Intel Macs are no longer supported,
+as the Intel runners are retired), and Windows x86_64 +
+ARM64. Android/Termux has no prebuilt archive yet; build
+from source there (`.zip` with `xforge.exe`
 plus its bundled MinGW runtime DLLs — keep them together).
 From source, xforge ships as XPhage source plus a launcher;
 you need a seed `xphage` compiler: the latest official
