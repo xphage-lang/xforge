@@ -90,7 +90,7 @@ SHIM="$XFORGE_HOME/bin/xphage"
 TC="$XFORGE_HOME/toolchains"
 
 # ---------- 1. version ----------
-expect_out "xforge version" "xforge 0.1.0" "$XFORGE" version
+expect_out "xforge version" "xforge 0.1.1" "$XFORGE" version
 
 # ---------- 2. install the real compiler tree ----------
 expect_out "install real tree as 0.1.0-dev" "installed 0.1.0-dev (build: std" \
