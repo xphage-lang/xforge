@@ -108,7 +108,7 @@ expect_out "list marks the current toolchain" "* 0.1.0-dev" "$XFORGE" list
 
 # ---------- 3. the shim delegates to the real compiler ----------
 out=$("$SHIM" --version 2>&1) && rc=0 || rc=$?
-if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "X-Phage Language" \
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "XPhage Language" \
     && ! printf '%s' "$out" | grep -qF "fixture"; then
     say_pass "shim delegates to the real toolchain"
 else
@@ -130,7 +130,7 @@ cat > "$FIX/fake-xphage.sh" <<'EOF'
 # a program "runs" it by printing the smoke marker.
 for a in "$@"; do
     if [ "$a" = "--version" ]; then
-        echo "X-Phage Language v0.0.9-fixture"
+        echo "XPhage Language v0.0.9-fixture"
         echo "  LLVM: disabled (build with -DENABLE_LLVM=ON)"
         exit 0
     fi
@@ -187,7 +187,7 @@ cd "$TMP/proj"
 expect_out "local pins the project" "pinned this project to 0.1.0-dev" "$XFORGE" local 0.1.0-dev
 check_file "pin file written" "$TMP/proj/.xphage-version"
 out=$("$SHIM" --version 2>&1) && rc=0 || rc=$?
-if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "X-Phage Language" \
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "XPhage Language" \
     && ! printf '%s' "$out" | grep -qF "fixture"; then
     say_pass "shim honours the project pin over the global default"
 else
@@ -268,7 +268,7 @@ cat > "$TMP/fake-xphage-install.sh" <<'EOF'
 #!/bin/sh
 set -eu
 mkdir -p "$XFORGE_HOME/toolchains/0.1.0/bin" "$XFORGE_HOME/toolchains/0.1.0/src" "$XFORGE_HOME/bin"
-printf '#!/bin/sh\necho "X-Phage Language v0.1.0"\n' > "$XFORGE_HOME/toolchains/0.1.0/bin/xphage"
+printf '#!/bin/sh\necho "XPhage Language v0.1.0"\n' > "$XFORGE_HOME/toolchains/0.1.0/bin/xphage"
 chmod +x "$XFORGE_HOME/toolchains/0.1.0/bin/xphage"
 printf '0.1.0\n' > "$XFORGE_HOME/current"
 echo "fake official installer: done"
