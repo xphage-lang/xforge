@@ -1,6 +1,6 @@
 // ============================================================
 // xforge -- the XPhage toolchain installer and version manager
-// (v0.1.0). Written in XPhage itself, following the XPM/Spore
+// (v0.1.1). Written in XPhage itself, following the XPM/Spore
 // pattern (see "Bootstrap note" in the README for how this
 // squares with specification section 19.5).
 //
@@ -1233,7 +1233,7 @@ pulse cmd_update(xpm_from: str) -> void {
 // ---------- usage / main -------------------------------------
 
 pulse usage_text() -> str {
-    shadow t = "xforge 0.1.0 -- the XPhage toolchain installer and version manager\n\n"
+    shadow t = "xforge 0.1.1 -- the XPhage toolchain installer and version manager\n\n"
     t = t + "Usage:\n"
     t = t + "  xforge install [--no-xpm] [--force]   unified default install (rustup model):\n"
     t = t + "                         latest XPhage compiler via its official installer\n"
@@ -1272,7 +1272,7 @@ pulse main() {
     }
     atom cmd = args.get(1)
     if cmd == "version" || cmd == "--version" {
-        beam "xforge 0.1.0"
+        beam "xforge 0.1.1"
         os_exit(0)
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
