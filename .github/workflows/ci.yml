@@ -241,11 +241,11 @@ jobs:
           Get-Content $shim | Write-Host
           $out = cmd /c "`"$shim`" --version" 2>&1 | Out-String
           Write-Host "SMOKE shim via cmd: $out"
-          if ($out -notmatch "X-Phage Language") {
+          if ($out -notmatch "XPhage Language") {
             Write-Host ("::warning::shim via cmd /c gave: " + ($out -replace "`r?`n", " | "))
             $out2 = & $shim --version 2>&1 | Out-String
             Write-Host "SMOKE shim direct: $out2"
-            if ($out2 -notmatch "X-Phage Language") {
+            if ($out2 -notmatch "XPhage Language") {
               Write-Host ("::error::shim delegation failed; cmd: " + ($out -replace "`r?`n", " | ") + " direct: " + ($out2 -replace "`r?`n", " | "))
               throw "shim delegation failed"
             }
