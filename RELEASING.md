@@ -22,7 +22,8 @@ xforge releases follow the same changelog-first flow as the
      passed to the release job as an artifact, so the published
      body is exactly what preflight validated.
    - **Build** runs per platform (Linux x86_64 + ARM64, macOS
-     arm64 + x86_64, Windows x86_64 + ARM64), downloading the
+     arm64 only -- Intel Macs dropped, runners retired -- and
+     Windows x86_64 + ARM64), downloading the
      latest official XPhage release archive for the platform
      (SHA256SUMS-verified via `scripts/fetch-xphage.sh`,
      fail-loud) to build xforge, and packaging
