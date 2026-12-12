@@ -23,6 +23,25 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Added
+
+- `xforge doctor` is backend- and platform-aware: it reports
+  the host platform, probes the XIL native backend
+  (`--backend=xil-native`, Linux x86_64) on the current
+  toolchain as information (older toolchains simply lack
+  it), and warns plainly on Android/Termux (no prebuilt
+  archives yet -- source builds; compiler Android support
+  is CI-proven) and on Intel Macs. Toolchain metadata
+  records `xil-native` among the backends on Linux x86_64.
+
+### Removed
+
+- macOS x86_64 (Intel) release archives and component
+  downloads: the Intel Mac runners are retired and the
+  extra build time/compute is not sustainable; macOS arm64
+  (Apple Silicon) continues. The installer and
+  `xforge component` now explain this instead of 404ing.
+
 ## [0.1.0] - 2026-12-11
 
 The first release of xforge, the toolchain installer and
