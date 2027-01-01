@@ -39,10 +39,10 @@ All XPhage ecosystem repositories live under the GitHub organisation
 | `xphage-lang/Spore` | the registry index (one TOML file per package) |
 | `xphage-lang/xforge` | this tool |
 
-Web content is hosted with **GitHub Pages, without a custom domain**:
-`https://xphage-lang.github.io/<repo>`. (The specification was
-written against `xphage.dev` URLs; no domain exists, and the Pages
-URLs are the honest current equivalent. Nothing in xforge depends
+Web content is hosted with **GitHub Pages** under the project's custom
+domain: `https://xphage.eu.cc/<repo>`. (The specification was
+written against `xphage.dev` URLs; that domain does not exist, and the
+URLs above are the honest current equivalent. Nothing in xforge depends
 on any website.)
 
 ## Bootstrap note (a documented substitution)
